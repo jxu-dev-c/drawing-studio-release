@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import logging
 import math
 import mimetypes
 import os
@@ -14,6 +15,9 @@ from PIL import Image
 
 from .database import gallery_summary, resolve_record_project
 from .media import run_video, save_media
+from .vault import FOLDER, OBJECT, Vault, VaultError, folder_name, object_name
+
+log = logging.getLogger(__name__)
 
 UNASSIGNED_PROJECT = '__none__'
 MEDIA_SUFFIXES = {'.png', '.jpg', '.jpeg', '.webp', '.mp4', '.webm'}
@@ -43,14 +47,18 @@ def record_project(record):
 
 
 class Gallery:
-    def __init__(self, db, drive, data_dir, settings=None):
+    def __init__(self, db, drive, data_dir, settings=None, vault=None):
         self.db, self.drive = db, drive
+        self.vault = vault or Vault()
+        self.migration = {'running': False, 'total': 0, 'done': 0, 'failed': 0, 'error': None}
         self.settings = settings or (lambda: {})
         self.root = Path(data_dir)
         (self.root / 'images').mkdir(parents=True, exist_ok=True)
         (self.root / 'thumbnails').mkdir(parents=True, exist_ok=True)
         (self.root / 'previews').mkdir(parents=True, exist_ok=True)
+        self.sealed = self.root / 'sealed'
         self._file_locks = {}
+        self._project_lock = asyncio.Lock()
         self._trim_task = None
         self._preview_trim_task = None
 
@@ -62,21 +70,20 @@ class Gallery:
             self._file_locks[key] = lock
         return lock
 
+    def archive_lock(self, image_id):
+        """Serialize upload, migration, move and deletion, which all change the Drive file IDs."""
+        return self._lock_for('archive:' + str(image_id))
+
     def should_prune_local(self):
         cfg = self.settings() if callable(self.settings) else (self.settings or {})
         val = (cfg or {}).get('prune_local_after_archive', True)
         return True if val is None else bool(val)
 
-    def _ensure_project_record(self, name, *, drive_folder_id=None):
+    def _ensure_project_record(self, name, **folders):
+        """`sealed_folder_id` holds new work. `drive_folder_id` is a folder from before encryption."""
         if not name:
             return None
-        existing = self.db.get('projects', name) or {}
-        payload = {'id': name, 'name': name}
-        if drive_folder_id:
-            payload['drive_folder_id'] = drive_folder_id
-        elif existing.get('drive_folder_id'):
-            payload['drive_folder_id'] = existing['drive_folder_id']
-        return self.db.save('projects', payload)
+        return self.db.save('projects', {'id': name, 'name': name, **{k: v for k, v in folders.items() if v}})
 
     @staticmethod
     def _lanczos():
@@ -407,64 +414,156 @@ class Gallery:
 
     async def _drive_parent_for(self, row, project_name):
         if project_name:
-            parent = await self.drive.project_folder(project_name, create=True)
-            self._ensure_project_record(project_name, drive_folder_id=parent)
-            return parent
+            return await self._sealed_folder(project_name)
         folders = await self.drive.folders()
         folder_kind = 'upscaled' if row.get('parent_id') else 'originals'
         return folders.get(folder_kind) or folders.get('outputs')
 
-    async def retry_archive(self, record):
-        latest = self.db.get('gallery', record['id']) or record
+    async def _upload_sealed(self, source, parent, ident, role, key_id):
+        """Every encryption differs, so keep this ciphertext until the work is saved.
+
+        Retrying the same bytes lets Drive.upload recognize an upload whose response was lost.
+        """
+        staged = self.sealed / object_name(key_id, ident, role)
+        if not staged.is_file():
+            await asyncio.to_thread(self.vault.encrypt, source, staged, key_id)
+        result = await self.drive.upload(staged, parent, staged.name)
+        file_id = result.get('id') if isinstance(result, dict) else result
+        if not file_id:
+            raise RuntimeError('Drive 上传未返回文件 ID')
+        return file_id
+
+    def discard_staged(self, ident):
+        for path in self.sealed.glob(f'ds1.*.{ident}.*'):
+            path.unlink(missing_ok=True)
+
+    async def _write_project_name(self, folder, name):
+        """The folder name is random. An encrypted object inside it carries the real one."""
+        ident = uuid.uuid4().hex
+        old = [f for f in await self.drive.list_folder_files(folder) if self._role(f) == 'project']
         try:
-            if not self.drive:
-                raise RuntimeError('Drive 未初始化')
-            project_name = record_project(latest)
-            parent = await self._drive_parent_for(latest, project_name)
+            await self._upload_sealed(json.dumps({'name': name}, ensure_ascii=False).encode(), folder, ident,
+                                      'project', self.vault.active())
+        finally:
+            self.discard_staged(ident)
+        for file in old:
+            await self.drive.trash(file['id'])
+
+    @staticmethod
+    def _role(file):
+        match = OBJECT.fullmatch(str(file.get('name') or ''))
+        return match and match[3]
+
+    async def _sealed_folder(self, name):
+        async with self._project_lock:
+            self.vault.active()  # Fail before creating a folder that nobody can identify.
+            known = (self.db.get('projects', name) or {}).get('sealed_folder_id')
+            folder = await self.drive.project_folder(known)
+            if folder != known:
+                await self._write_project_name(folder, name)
+                self._ensure_project_record(name, sealed_folder_id=folder)
+            return folder
+
+    async def _seal(self, row):
+        """Encrypt and upload one work, then replace its Drive IDs in a single database write."""
+        if not (row.get('key_id') and row.get('drive_file_id')):
+            key_id = self.vault.active()
+            project_name = record_project(row)
+            had_local = Path(row['local_path']).is_file()
+            source = await self.ensure_local_file(row, trim=False)
+            parent = await self._drive_parent_for(row, project_name)
             if not parent:
                 raise RuntimeError('Drive 输出目录未配置')
-            file_id = latest.get('drive_file_id')
-            if not file_id:
-                result = await self.drive.upload(latest['local_path'], parent, latest['filename'])
-                file_id = result.get('id') if isinstance(result, dict) else result
-            if not file_id:
-                raise RuntimeError('Drive 上传未返回文件 ID')
-            self.db.save('gallery', {'id': latest['id'], 'drive_file_id': file_id, 'drive_parent_id': parent})
-            metadata_path = self.root / 'images' / (latest['id'] + '.json')
-            metadata_payload = {
-                **latest,
-                'project': project_name,
-                'album': project_name,
-                'drive_file_id': file_id,
-                'drive_parent_id': parent,
-            }
-            metadata_path.write_text(json.dumps(metadata_payload, ensure_ascii=False, indent=2), encoding='utf-8')
-            metadata_id = latest.get('metadata_file_id')
-            if not metadata_id:
-                metadata_result = await self.drive.upload(str(metadata_path), parent, latest['id'] + '.json')
-                metadata_id = metadata_result.get('id') if isinstance(metadata_result, dict) else metadata_result
-            if not metadata_id:
-                raise RuntimeError('Drive 参数元数据上传未返回文件 ID')
-            saved = self.db.save('gallery', {
-                'id': latest['id'],
-                'project': project_name,
-                'album': project_name,
-                'drive_file_id': file_id,
-                'metadata_file_id': metadata_id,
-                'drive_parent_id': parent,
-                'archive_status': 'saved',
-                'archive_error': None,
+            metadata = {k: v for k, v in row.items() if k not in {
+                'local_path', 'local_cached', 'drive_file_id', 'metadata_file_id', 'drive_parent_id',
+                'archive_status', 'archive_error'}}
+            metadata.update(project=project_name, album=project_name)
+            # Metadata first: media found on Drive can then always be restored.
+            metadata_id = await self._upload_sealed(json.dumps(metadata, ensure_ascii=False).encode(), parent,
+                                                    row['id'], 'meta', key_id)
+            file_id = await self._upload_sealed(source, parent, row['id'], 'data', key_id)
+            plaintext = [i for i in (row.get('drive_file_id'), row.get('metadata_file_id')) if i]
+            row = self.db.save('gallery', {
+                'id': row['id'], 'project': project_name, 'album': project_name, 'key_id': key_id,
+                'drive_file_id': file_id, 'metadata_file_id': metadata_id, 'drive_parent_id': parent,
+                'plaintext_files': plaintext, 'archive_status': 'saved', 'archive_error': None,
             })
-            thumb = self.root / 'thumbnails' / (latest['id'] + '.webp')
-            if self.should_prune_local() and thumb.is_file() and file_id and metadata_id:
-                local_file = Path(latest['local_path']) if latest.get('local_path') else None
-                if local_file:
-                    local_file.unlink(missing_ok=True)
-                metadata_path.unlink(missing_ok=True)
-                saved = self.db.save('gallery', {'id': latest['id'], 'local_cached': False})
-            return saved
+            self.discard_staged(row['id'])
+            thumb = self.root / 'thumbnails' / (row['id'] + '.webp')
+            if not had_local or (self.should_prune_local() and thumb.is_file()):
+                source.unlink(missing_ok=True)
+                (self.root / 'images' / (row['id'] + '.json')).unlink(missing_ok=True)
+                row = self.db.save('gallery', {'id': row['id'], 'local_cached': False})
+        if row.get('plaintext_files'):
+            for file_id in row['plaintext_files']:
+                await self.drive.trash(file_id)
+            row = self.db.save('gallery', {'id': row['id'], 'plaintext_files': []})
+        return row
+
+    async def retry_archive(self, record):
+        async with self.archive_lock(record['id']):
+            latest = self.db.get('gallery', record['id'])
+            if not latest or latest.get('archive_status') == 'saved':
+                return latest or record
+            try:
+                if not self.drive:
+                    raise RuntimeError('Drive 未初始化')
+                return await self._seal(latest)
+            except Exception as exc:
+                # The new ciphertext may already be recorded while retiring an older plaintext copy failed.
+                if (self.db.get('gallery', latest['id']) or {}).get('archive_status') == 'saved':
+                    log.warning('Plaintext Drive copy still needs cleanup: %s', exc)
+                    return self.db.get('gallery', latest['id'])
+                return self.db.save('gallery', {'id': latest['id'], 'archive_status': 'retry', 'archive_error': str(exc)})
+
+    async def resume_archives(self):
+        """Archive work left behind by a missing key or a restart."""
+        if self.drive and self.drive.is_configured() and self.vault.key_ids():
+            for image_id in self.db.unarchived_ids():
+                await self.retry_archive({'id': image_id})
+
+    async def encrypt_existing(self):
+        """Optional migration. Plaintext goes to the Drive trash only after its ciphertext is recorded."""
+        state = self.migration = {'running': True, 'total': 0, 'done': 0, 'failed': 0, 'error': None}
+        try:
+            self.vault.active()
+            await self.sync_from_drive()
+            ids = self.db.plaintext_ids()
+            state['total'] = len(ids)
+            for image_id in ids:
+                try:
+                    async with self.archive_lock(image_id):
+                        row = self.db.get('gallery', image_id)
+                        if row:
+                            await self._seal(row)
+                    state['done'] += 1
+                except Exception as exc:
+                    state['failed'] += 1
+                    state['error'] = str(exc)
+            for folder in await self.drive.list_project_folders():
+                if FOLDER.fullmatch(folder['name']) or await self.drive.folder_has_children(folder['id']):
+                    continue
+                try:
+                    name = normalize_project_name(folder['name'])
+                except ValueError:
+                    continue
+                await self._sealed_folder(name)
+                await self.drive.trash(folder['id'])
+                self.db.save('projects', {'id': name, 'drive_folder_id': None})
         except Exception as exc:
-            return self.db.save('gallery', {'id': latest['id'], 'archive_status': 'retry', 'archive_error': str(exc)})
+            state['error'] = str(exc)
+        finally:
+            state['running'] = False
+
+    def encryption_status(self):
+        keys = self.vault.key_ids()
+        counts = self.db.encryption_counts()
+        return {
+            'configured': bool(keys), 'key_id': keys[-1] if keys else None,
+            'keys': [{'id': k, 'works': counts['by_key'].get(k, 0)} for k in reversed(keys)],
+            'missing_keys': [{'id': k, 'works': n} for k, n in counts['by_key'].items() if k not in keys],
+            'waiting': counts['waiting'], 'plaintext': counts['plaintext'], 'migration': self.migration,
+        }
 
     def trim_private_cache(self, *, upload_limit=LOCAL_CACHE_MAX_BYTES):
         """Service-only housekeeping. Never evict the only copy of an output."""
@@ -601,11 +700,24 @@ class Gallery:
                 except (asyncio.CancelledError, Exception):
                     pass
 
+    async def _fetch(self, row, path):
+        key_id = row.get('key_id')
+        if not key_id:  # Archived before encryption was enabled.
+            await self.drive.download(row['drive_file_id'], path)
+            return
+        self.vault.require(key_id)
+        cipher = self.sealed / (row['id'] + '.download')
+        try:
+            await self.drive.download(row['drive_file_id'], cipher)
+            await asyncio.to_thread(self.vault.decrypt, cipher, path, key_id)
+        finally:
+            cipher.unlink(missing_ok=True)
+
     async def _ensure_local_unlocked(self, row, *, trim=True):
         path = Path(row['local_path'])
         downloaded = False
         if not path.is_file() and row.get('drive_file_id') and self.drive:
-            await self.drive.download(row['drive_file_id'], path)
+            await self._fetch(row, path)
             downloaded = True
         if not path.is_file():
             raise FileNotFoundError('原图不可用')
@@ -873,7 +985,7 @@ class Gallery:
                 'count': int(stat.get('count') or 0),
                 'latest_at': stat.get('latest_at') or saved.get('updated_at') or saved.get('created_at') or '',
                 'cover_thumbnail_url': stat.get('cover_thumbnail_url'),
-                'drive_folder_id': saved.get('drive_folder_id'),
+                'drive_folder_id': saved.get('sealed_folder_id') or saved.get('drive_folder_id'),
             })
         projects.sort(key=lambda item: (item['latest_at'], item['name'].lower()), reverse=True)
         return {'projects': projects, 'total': total, 'unassigned_count': unassigned_count}
@@ -883,9 +995,9 @@ class Gallery:
         if not name:
             raise ValueError('项目名称不能为空')
         folder_id = None
-        if self.drive and getattr(self.drive, 'is_configured', lambda: True)():
-            folder_id = await self.drive.project_folder(name, create=True)
-        saved = self._ensure_project_record(name, drive_folder_id=folder_id)
+        if self.drive and self.drive.is_configured() and self.vault.key_ids():
+            folder_id = await self._sealed_folder(name)
+        saved = self._ensure_project_record(name)
         info = next((p for p in self.list_projects()['projects'] if p['name'] == name), None)
         return info or {'name': name, 'count': 0, 'latest_at': saved.get('updated_at') or '', 'cover_thumbnail_url': None, 'drive_folder_id': folder_id}
 
@@ -908,24 +1020,21 @@ class Gallery:
         if self.db.get('projects', new_clean) or new_rows:
             raise ValueError(f'项目“{new_clean}”已存在')
 
-        folder_id = (old_rec or {}).get('drive_folder_id')
-        if self.drive and getattr(self.drive, 'is_configured', lambda: True)():
-            if not folder_id:
-                folder_id = await self.drive.project_folder(old_clean, create=False)
-            if folder_id:
-                await self.drive.rename_file(folder_id, new_clean)
-                if hasattr(self.drive, '_project_folders'):
-                    self.drive._project_folders.pop(old_clean, None)
-                    self.drive._project_folders[new_clean] = folder_id
-
-        self._ensure_project_record(new_clean, drive_folder_id=folder_id)
+        folders = {k: (old_rec or {}).get(k) for k in ('sealed_folder_id', 'drive_folder_id')}
+        if self.drive and self.drive.is_configured():
+            for field, folder_id in folders.items():
+                if folder_id:
+                    await self._write_project_name(folder_id, new_clean)
+                    if field == 'drive_folder_id':
+                        await self.drive.rename_file(folder_id, folder_name())
+        self._ensure_project_record(new_clean, **folders)
         self.db.delete('projects', old_clean)
         for row in old_rows:
             params = dict(row.get('params') or {})
             params['project'] = new_clean
             params.pop('album', None)
             self.db.save('gallery', {'id': row['id'], 'project': new_clean, 'album': new_clean, 'params': params})
-        return next((p for p in self.list_projects()['projects'] if p['name'] == new_clean), {'name': new_clean, 'count': len(old_rows), 'drive_folder_id': folder_id})
+        return next((p for p in self.list_projects()['projects'] if p['name'] == new_clean), {'name': new_clean, 'count': len(old_rows)})
 
     async def delete_project(self, name, *, unassign=False):
         clean = normalize_project_name(name)
@@ -940,15 +1049,18 @@ class Gallery:
         for row in items:
             await self.move_to_project(row['id'], '')
         if self.drive and getattr(self.drive, 'is_configured', lambda: True)():
-            folder_id = (proj_rec or {}).get('drive_folder_id') or await self.drive.project_folder(clean, create=False)
-            if folder_id and not await self.drive.folder_has_children(folder_id):
-                await self.drive.trash(folder_id)
-                if hasattr(self.drive, '_project_folders'):
-                    self.drive._project_folders.pop(clean, None)
+            for field in ('sealed_folder_id', 'drive_folder_id'):
+                folder_id = (proj_rec or {}).get(field)
+                if folder_id and all(self._role(f) == 'project' for f in await self.drive.list_folder_files(folder_id)):
+                    await self.drive.trash(folder_id)
         self.db.delete('projects', clean)
         return {'ok': True, 'unassigned': len(items)}
 
     async def move_to_project(self, image_id, project):
+        async with self.archive_lock(image_id):
+            return await self._move_to_project(image_id, project)
+
+    async def _move_to_project(self, image_id, project):
         row = self.db.get('gallery', image_id)
         if not row:
             raise KeyError('作品不存在')
@@ -975,171 +1087,241 @@ class Gallery:
             updates['drive_parent_id'] = target_parent
         return self.db.save('gallery', updates)
 
+    async def _read_project_name(self, folder_id, files, missing):
+        rows = [f for f in files if self._role(f) == 'project']
+        for file in sorted(rows, key=lambda f: f.get('modifiedTime') or '', reverse=True):
+            key_id = OBJECT.fullmatch(file['name'])[1]
+            try:
+                self.vault.require(key_id)
+                return json.loads(self.vault.decrypt_bytes(await self.drive.download_bytes(file['id']), key_id))['name']
+            except (VaultError, ValueError, KeyError, TypeError):
+                if key_id not in self.vault.key_ids():
+                    missing.add(key_id)
+        return next((p['name'] for p in self.db.list('projects')
+                     if folder_id in (p.get('sealed_folder_id'), p.get('drive_folder_id'))), None)
+
     async def sync_from_drive(self, project=None):
         if not self.drive or not getattr(self.drive, 'is_configured', lambda: True)():
             raise RuntimeError('Google Drive 未配置或未授权，无法同步')
         folders = await self.drive.folders()
         project_folders = await self.drive.list_project_folders()
-        folder_map = {}
+        live = {pf['id'] for pf in project_folders}
+        wanted = None if not project else '' if project == UNASSIGNED_PROJECT else normalize_project_name(project)
+        unreadable, missing = 0, set()
+
+        targets = []
         for pf in project_folders:
-            raw_name = pf.get('name') or ''
+            raw_name, files = pf.get('name') or '', None
+            opaque = bool(FOLDER.fullmatch(raw_name))
+            if opaque:
+                files = await self.drive.list_folder_files(pf['id'])
+                raw_name = await self._read_project_name(pf['id'], files, missing)
+                if not raw_name:
+                    # Its name may need an older key than the works do. They carry a name as well.
+                    if wanted is None:
+                        targets.append((None, pf['id'], files))
+                    continue
             try:
                 pname = normalize_project_name(raw_name)
             except ValueError:
                 continue
             if not pname:
                 continue
-            folder_map[pname] = pf['id']
-            self._ensure_project_record(pname, drive_folder_id=pf['id'])
-
-        targets = []
-        if project == UNASSIGNED_PROJECT:
-            targets = [('', folders['originals']), ('', folders['upscaled'])]
-        elif project:
-            pname = normalize_project_name(project)
-            fid = folder_map.get(pname) or await self.drive.project_folder(pname, create=False)
-            if fid:
-                self._ensure_project_record(pname, drive_folder_id=fid)
-                targets = [(pname, fid)]
-        else:
-            targets = [(pname, fid) for pname, fid in folder_map.items()]
-            targets.append(('', folders['originals']))
-            targets.append(('', folders['upscaled']))
+            known = self.db.get('projects', pname) or {}
+            field = 'drive_folder_id'
+            if opaque and known.get('sealed_folder_id') not in live:
+                field = 'sealed_folder_id'
+            if pf['id'] not in (known.get('sealed_folder_id'), known.get('drive_folder_id')):
+                known = {**known, field: pf['id']}
+            self._ensure_project_record(pname, **{k: known.get(k) for k in ('sealed_folder_id', 'drive_folder_id')})
+            if wanted is None or wanted == pname:
+                targets.append((pname, pf['id'], files))
+        if not wanted:
+            targets += [('', folders['originals'], None), ('', folders['upscaled'], None)]
 
         existing_rows = self.db.list('gallery')
         by_drive_id = {r['drive_file_id']: r for r in existing_rows if r.get('drive_file_id')}
-        used_ids = {r['id'] for r in existing_rows}
+        by_id = {r['id']: r for r in existing_rows}
+        used_ids = set(by_id)
 
         added = 0
         moved = 0
         skipped = 0
-        for proj_name, folder_id in targets:
+        media_rows = []
+        for proj_name, folder_id, files in targets:
             if not folder_id:
                 continue
-            files = await self.drive.list_folder_files(folder_id, recursive=True)
+            if files is None:
+                files = await self.drive.list_folder_files(folder_id, recursive=True)
             sidecars_by_parent = {}
             sidecars_by_stem = {}
-            media_rows = []
+            found = []
             for f in files:
                 name = str(f.get('name') or '')
+                sealed = OBJECT.fullmatch(name)
                 suffix = Path(name).suffix.lower()
-                if suffix == '.json':
-                    stem = Path(name).stem
+                if suffix == '.json' or (sealed and sealed[3] == 'meta'):
+                    # Pair ciphertext only with ciphertext.
+                    stem = (sealed[1], sealed[2]) if sealed else Path(name).stem
                     for p in f.get('parents') or []:
                         sidecars_by_parent[(p, stem)] = f
                     sidecars_by_stem.setdefault(stem, f)
-                elif suffix in MEDIA_SUFFIXES:
-                    media_rows.append(f)
+                elif suffix in MEDIA_SUFFIXES or (sealed and sealed[3] == 'data'):
+                    found.append((f, sealed, (sealed[1], sealed[2]) if sealed else Path(name).stem))
+            for f, sealed, stem in found:
+                sidecar = next((sidecars_by_parent[(p, stem)] for p in f.get('parents') or []
+                                if (p, stem) in sidecars_by_parent), None) or sidecars_by_stem.get(stem)
+                media_rows.append((proj_name, folder_id, f, sealed, sidecar))
+        # Ciphertext first, so plaintext left by an interrupted migration is recognized as its older copy.
+        media_rows.sort(key=lambda item: item[3] is None)
 
-            for f in media_rows:
-                fid = f.get('id')
-                if not fid:
-                    continue
-                actual_parent = (f.get('parents') or [folder_id])[0]
-                existing = by_drive_id.get(fid)
-                if existing:
-                    if record_project(existing) != proj_name or existing.get('drive_parent_id') != actual_parent:
-                        params = dict(existing.get('params') or {})
-                        if proj_name:
-                            params['project'] = proj_name
-                        else:
-                            params.pop('project', None)
-                        params.pop('album', None)
-                        updated = self.db.save('gallery', {
-                            'id': existing['id'],
-                            'project': proj_name,
-                            'album': proj_name,
-                            'drive_parent_id': actual_parent,
-                            'params': params,
-                        })
-                        by_drive_id[fid] = updated
-                        moved += 1
+        for proj_name, folder_id, f, sealed, sidecar in media_rows:
+            fid = f.get('id')
+            if not fid:
+                continue
+            actual_parent = (f.get('parents') or [folder_id])[0]
+            existing = by_drive_id.get(fid)
+            if existing and proj_name is None:
+                skipped += 1
+                continue
+            if existing:
+                if record_project(existing) != proj_name or existing.get('drive_parent_id') != actual_parent:
+                    params = dict(existing.get('params') or {})
+                    if proj_name:
+                        params['project'] = proj_name
                     else:
-                        skipped += 1
+                        params.pop('project', None)
+                    params.pop('album', None)
+                    updated = self.db.save('gallery', {
+                        'id': existing['id'],
+                        'project': proj_name,
+                        'album': proj_name,
+                        'drive_parent_id': actual_parent,
+                        'params': params,
+                    })
+                    by_drive_id[fid] = updated
+                    moved += 1
+                else:
+                    skipped += 1
+                continue
+
+            name = str(f.get('name') or f'{fid}.png')
+            twin = by_id.get(sealed[2] if sealed else Path(name).stem)
+            if twin and sealed:
+                # A restored database may predate the upload. Never replace newer local edits.
+                if not twin.get('drive_file_id') and sidecar:
+                    twin = by_id[twin['id']] = self.db.save('gallery', {
+                        'id': twin['id'], 'key_id': sealed[1], 'drive_file_id': fid,
+                        'metadata_file_id': sidecar['id'], 'drive_parent_id': actual_parent,
+                        'archive_status': 'saved', 'archive_error': None})
+                    by_drive_id[fid] = twin
+                    self.discard_staged(twin['id'])
+                    added += 1
+                else:
+                    skipped += 1
+                continue
+            if twin and twin.get('key_id'):
+                left = [i for i in (fid, (sidecar or {}).get('id')) if i]
+                self.db.save('gallery', {'id': twin['id'], 'plaintext_files': sorted({*(twin.get('plaintext_files') or []), *left})})
+                skipped += 1
+                continue
+
+            meta = {}
+            if sealed:
+                try:
+                    if not sidecar:
+                        raise VaultError('缺少加密参数')
+                    self.vault.require(sealed[1])
+                    meta = json.loads(self.vault.decrypt_bytes(
+                        await self.drive.download_bytes(sidecar['id']), sealed[1]))
+                    if meta['id'] != sealed[2] or Path(meta['filename']).suffix.lower() not in MEDIA_SUFFIXES:
+                        raise ValueError('加密参数与文件不符')
+                except (VaultError, ValueError, KeyError, TypeError):
+                    unreadable += 1
+                    if sealed[1] not in self.vault.key_ids():
+                        missing.add(sealed[1])
                     continue
+                name = meta['filename']
+                if proj_name is None:
+                    proj_name = record_project(meta)
+                    self._ensure_project_record(proj_name)
+            elif sidecar and sidecar.get('id'):
+                try:
+                    text = await self.drive.download_text(sidecar['id'])
+                    parsed = json.loads(text)
+                    if isinstance(parsed, dict):
+                        meta = parsed
+                except Exception:
+                    meta = {}
+            suffix = Path(name).suffix.lower()
 
-                name = str(f.get('name') or f'{fid}.png')
-                suffix = Path(name).suffix.lower()
-                stem = Path(name).stem
-                sidecar = None
-                for p in f.get('parents') or []:
-                    if (p, stem) in sidecars_by_parent:
-                        sidecar = sidecars_by_parent[(p, stem)]
-                        break
-                if not sidecar:
-                    sidecar = sidecars_by_stem.get(stem)
+            candidate_id = sealed[2] if sealed else meta.get('id') or Path(name).stem
+            if (sealed or re.fullmatch(r'[A-Za-z0-9_-]{8,64}', str(candidate_id))) and str(candidate_id) not in used_ids:
+                image_id = str(candidate_id)
+            else:
+                image_id = uuid.uuid5(uuid.NAMESPACE_URL, f'drive:{fid}').hex
+                while image_id in used_ids:
+                    image_id = uuid.uuid4().hex
+            used_ids.add(image_id)
 
-                meta = {}
-                if sidecar and sidecar.get('id'):
-                    try:
-                        text = await self.drive.download_text(sidecar['id'])
-                        parsed = json.loads(text)
-                        if isinstance(parsed, dict):
-                            meta = parsed
-                    except Exception:
-                        meta = {}
+            raw_params = meta.get('params') if isinstance(meta.get('params'), dict) else (
+                meta if any(k in meta for k in ('prompt', 'model', 'workflow', 'workflow_id')) else {'source': 'drive_sync', 'prompt': ''}
+            )
+            params = dict(raw_params or {})
+            proj_name = proj_name or ''
+            if proj_name:
+                params['project'] = proj_name
+            else:
+                params.pop('project', None)
+            params.pop('album', None)
 
-                candidate_id = meta.get('id') or stem
-                if re.fullmatch(r'[A-Za-z0-9_-]{8,64}', str(candidate_id)) and str(candidate_id) not in used_ids:
-                    image_id = str(candidate_id)
-                else:
-                    image_id = uuid.uuid5(uuid.NAMESPACE_URL, f'drive:{fid}').hex
-                    while image_id in used_ids:
-                        image_id = uuid.uuid4().hex
-                used_ids.add(image_id)
-
-                raw_params = meta.get('params') if isinstance(meta.get('params'), dict) else (
-                    meta if any(k in meta for k in ('prompt', 'model', 'workflow', 'workflow_id')) else {'source': 'drive_sync', 'prompt': ''}
-                )
-                params = dict(raw_params or {})
-                if proj_name:
-                    params['project'] = proj_name
-                else:
-                    params.pop('project', None)
-                params.pop('album', None)
-
-                video = suffix in VIDEO_SUFFIXES
-                local_path = self.root / 'images' / (image_id + suffix)
-                thumb_path = self.root / 'thumbnails' / (image_id + '.webp')
-                record_data = {
-                    'id': image_id,
-                    'task_id': meta.get('task_id') or 'drive-sync',
-                    'filename': name,
-                    'local_path': str(local_path),
-                    'local_cached': local_path.is_file(),
-                    'width': meta.get('width'),
-                    'height': meta.get('height'),
-                    'media_type': meta.get('media_type') or ('video' if video else 'image'),
-                    'mime_type': meta.get('mime_type') or f.get('mimeType') or mimetypes.guess_type(name)[0] or 'application/octet-stream',
-                    'duration': meta.get('duration'),
-                    'params': params,
-                    'parent_id': meta.get('parent_id'),
-                    'favorite': bool(meta.get('favorite', False)),
-                    'tags': list(meta.get('tags') or []),
-                    'project': proj_name,
-                    'album': proj_name,
-                    'drive_file_id': fid,
-                    'metadata_file_id': sidecar.get('id') if sidecar else meta.get('metadata_file_id'),
-                    'drive_parent_id': actual_parent,
-                    'archive_status': 'saved',
-                    'archive_error': None,
-                    'url': '/api/gallery/' + image_id + '/download',
-                    'thumbnail_url': '/api/gallery/' + image_id + '/thumbnail',
-                    'preview_url': '/api/gallery/' + image_id + '/preview',
-                }
-                if meta.get('created_at') or f.get('modifiedTime'):
-                    record_data['created_at'] = meta.get('created_at') or f.get('modifiedTime')
-                if thumb_path.is_file() and not local_path.is_file():
-                    record_data['local_cached'] = False
-                saved = self.db.save('gallery', record_data)
-                by_drive_id[fid] = saved
-                added += 1
+            video = suffix in VIDEO_SUFFIXES
+            local_path = self.root / 'images' / (image_id + suffix)
+            thumb_path = self.root / 'thumbnails' / (image_id + '.webp')
+            record_data = {
+                'id': image_id,
+                'task_id': meta.get('task_id') or 'drive-sync',
+                'filename': name,
+                'local_path': str(local_path),
+                'local_cached': local_path.is_file(),
+                'width': meta.get('width'),
+                'height': meta.get('height'),
+                'media_type': meta.get('media_type') or ('video' if video else 'image'),
+                'mime_type': meta.get('mime_type') or (None if sealed else f.get('mimeType')) or mimetypes.guess_type(name)[0] or 'application/octet-stream',
+                'duration': meta.get('duration'),
+                'params': params,
+                'parent_id': meta.get('parent_id'),
+                'favorite': bool(meta.get('favorite', False)),
+                'tags': list(meta.get('tags') or []),
+                'project': proj_name,
+                'album': proj_name,
+                'drive_file_id': fid,
+                'metadata_file_id': sidecar.get('id') if sidecar else meta.get('metadata_file_id'),
+                'drive_parent_id': actual_parent,
+                'archive_status': 'saved',
+                'archive_error': None,
+                'url': '/api/gallery/' + image_id + '/download',
+                'thumbnail_url': '/api/gallery/' + image_id + '/thumbnail',
+                'preview_url': '/api/gallery/' + image_id + '/preview',
+            }
+            if meta.get('created_at') or f.get('modifiedTime'):
+                record_data['created_at'] = meta.get('created_at') or f.get('modifiedTime')
+            if sealed:
+                # Ownership is restored only from metadata that Drive could not read or guess.
+                record_data.update(key_id=sealed[1], owner_id=meta.get('owner_id'))
+            if thumb_path.is_file() and not local_path.is_file():
+                record_data['local_cached'] = False
+            saved = self.db.save('gallery', record_data)
+            by_drive_id[fid] = by_id[image_id] = saved
+            added += 1
 
         return {
             'projects_found': len(project_folders),
             'added': added,
             'moved': moved,
             'skipped': skipped,
+            'unreadable': unreadable,
+            'missing_keys': sorted(missing),
             'projects': self.list_projects()['projects'],
         }
 

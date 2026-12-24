@@ -109,7 +109,7 @@
 1. **Google Drive Scheme A 目录结构**：
    - `DrawingStudio/outputs/projects/<项目名>/`：存放按项目归档的原始媒体文件与同名 `<id>.json` 元数据旁车；
    - `DrawingStudio/outputs/originals/` 与 `upscaled/`：存放未分类作品及旁车。
-   - 支持新建项目、重命名项目、删除项目（可选先迁移为未分类）、跨项目移动单张或批量作品，同步维护 Drive 远端文件夹。
+   - 支持新建项目、重命名项目、删除项目（可选先迁移为未分类）、跨项目移动单张或批量作品，同步维护 Drive 远端文件夹。Drive 只显示随机文件夹名，真实名称保存在文件夹内的密文中。
    - 支持 `POST /api/gallery/sync` 扫描 Drive 文件夹，在不下载大体积原图的前提下补充或纠偏本地数据库索引。
 2. **三层媒体访问与缓存策略**：
    - `/api/gallery/{id}/thumbnail`：`512×768` WebP（质量 85），本地常驻；
@@ -152,6 +152,7 @@
 | [backend/llm_runtime.py](./backend/llm_runtime.py) & [colab/llm_bootstrap.py](./colab/llm_bootstrap.py) | `LlmRuntime` 与 GPU 启动器：支持 `llama_cpp` / `ninfer` 双引擎、Qwen4 L4 256K / G4 512K、Essay Humanizer v2.0、Drive 缓存优先与可选 `frpc` 隧道 |
 | [backend/workflows.py](./backend/workflows.py) | `WorkflowStore`：8 个内置工作流生成（`_builtin`）、UI→API 图转换（`ui_to_api`）、参数映射、H3 控制与 `17k+5` 帧对齐、SeedVR2 参数校验、LoRA 槽位精确更新与尾链动态追加 |
 | [backend/tasks.py](./backend/tasks.py) | `Tasks`：持久化任务队列、双端口并发与重任务互斥调度、输入素材上传、ComfyUI 轮询与结果收集归档 |
+| [backend/vault.py](./backend/vault.py) | `Vault`：作品加密密钥的保存与切换，age 流式加解密，Drive 密文命名 |
 | [backend/gallery.py](./backend/gallery.py) | `Gallery`：图库归档、WebP 缩略图与高清预览生成、Drive 同步与项目迁移、256MB/512MB LRU 缓存修剪、`ffmpeg` 抽帧与视频拼接 |
 | [colab/bootstrap.py](./colab/bootstrap.py) | 注入 Colab GPU 执行的启动脚本：克隆/更新 ComfyUI、安装白名单 GitHub 自定义节点、链接 RIFE 权重、按指定 `workers`（1 或 2）启动 ComfyUI 进程 |
 | [web/src/App.jsx](./web/src/App.jsx) | 应用壳层、登录态、导航（绘图/任务/模型/图库 + 机器/设置弹窗）、SSE 事件总线分发与草稿持久化 |

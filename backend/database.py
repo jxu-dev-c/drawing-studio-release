@@ -676,6 +676,29 @@ class Database:
                 ).fetchall()
             return [_with_preview_url(json.loads(r['summary_json'])) for r in rows]
 
+    def unarchived_ids(self):
+        with self.lock, self.connect() as c:
+            return [r['id'] for r in c.execute(
+                "SELECT id FROM gallery_index WHERE archive_status IN ('pending', 'retry') ORDER BY created_at")]
+
+    # Plaintext is either a work's current Drive copy or an older one still awaiting the trash.
+    _PLAINTEXT = ("(COALESCE(json_extract(payload, '$.drive_file_id'), '') != '' AND json_extract(payload, '$.key_id') IS NULL "
+                  "OR COALESCE(json_array_length(payload, '$.plaintext_files'), 0) > 0)")
+
+    def plaintext_ids(self):
+        with self.lock, self.connect() as c:
+            return [r['id'] for r in c.execute(
+                f"SELECT id FROM records WHERE kind='gallery' AND {self._PLAINTEXT} ORDER BY rowid")]
+
+    def encryption_counts(self):
+        with self.lock, self.connect() as c:
+            rows = c.execute(
+                f"SELECT json_extract(payload, '$.key_id') AS key_id, COUNT(*) AS works, SUM({self._PLAINTEXT}) AS plaintext "
+                "FROM records WHERE kind='gallery' GROUP BY 1").fetchall()
+            waiting = c.execute("SELECT COUNT(*) FROM gallery_index WHERE archive_status IN ('pending', 'retry')").fetchone()[0]
+        return {'by_key': {r['key_id']: r['works'] for r in rows if r['key_id']},
+                'plaintext': sum(r['plaintext'] for r in rows), 'waiting': waiting}
+
     def active_tasks(self):
         """Restart and cleanup need full graphs only for live tasks."""
         with self.lock, self.connect() as c:

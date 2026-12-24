@@ -714,6 +714,7 @@ export function createInitialDemoState(baseUrl = '/') {
       idle_minutes: 60,
       comfy_url: '',
       drive_configured: true,
+      encryption_configured: true,
       colab_configured: true,
       drive_account_email: 'drive-demo@example.com',
       colab_account_email: 'colab-demo@example.com',

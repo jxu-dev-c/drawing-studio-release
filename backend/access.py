@@ -185,6 +185,7 @@ def visible_task(row):
 def visible_media(row):
     result = {k: v for k, v in row.items() if k not in {
         'local_path', 'drive_file_id', 'drive_parent_id', 'metadata_file_id', 'archive_error', 'owner_id',
+        'key_id', 'plaintext_files',
     }}
     result['params'] = {k: v for k, v in (row.get('params') or {}).items()
                         if k not in {'model_snapshot', 'api_workflow', 'workflow_hash', 'comfy_prompt_id'}}

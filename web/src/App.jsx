@@ -487,6 +487,7 @@ export default function App({ session, onLogout }) {
     runtimeError: errors.runtime,
     runtimeAction,
     settings,
+    openSettings: () => setSettingsOpen(true),
     models,
     modelDownloads,
     tasks,

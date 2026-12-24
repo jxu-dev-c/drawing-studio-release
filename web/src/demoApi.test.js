@@ -187,3 +187,12 @@ test('demoApi manages dynamic Colab multi-account slots and runtime capacity ret
   assert.equal(deleted.ok, true);
   assert.equal(deleted.active_colab_account, 'default');
 });
+
+test('demoApi reports encryption status without a real key', async () => {
+  resetDemoState('/');
+  const status = await demoApi('/api/encryption');
+  assert.equal(status.configured, true);
+  assert.equal(status.waiting, 0);
+  const created = await demoApi('/api/encryption/generate', { method: 'POST' });
+  assert.match(created.backup, /演示数据/);
+});

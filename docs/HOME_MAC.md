@@ -66,7 +66,7 @@ npx --yes cf@1.4.0 r2 buckets lifecycle replace "$BUCKET" --body "$(cat ops/clou
 npx --yes cf@1.4.0 r2 buckets lifecycle get "$BUCKET"
 ```
 
-每日当地时间 03:15 使用 SQLite 在线备份，校验完整性并流式压缩加密，按 UTC 日期写入 `daily/`。仅包含数据库、工作流、运行状态、计费记录、服务配置和 Google OAuth 配置。原始媒体、上传素材、缩略图、加密私钥、Tunnel 与 R2 凭据均需另行处理。数据库中的提示词等敏感内容受 age 加密保护。库中尚未归档的文件无法凭这份备份恢复。
+每日当地时间 03:15 使用 SQLite 在线备份，校验完整性并流式压缩加密，按 UTC 日期写入 `daily/`。仅包含数据库、工作流、运行状态、计费记录、服务配置和 Google OAuth 配置。原始媒体、上传素材、缩略图、作品加密密钥、备份私钥、Tunnel 与 R2 凭据均需另行处理。数据库中的提示词等敏感内容受 age 加密保护。库中尚未归档的文件无法凭这份备份恢复。
 
 [生命周期](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)设为 7 天，未完成的分段上传 1 天后清理。单个密文超过 500 MB 或预计桶总量超过 8 GB 会中止上传。删除可能延后。[免费额度](https://developers.cloudflare.com/r2/pricing/)按整个账号共享，其他桶和操作也计入。启用前检查当前用量，维持余量，禁止使用 Infrequent Access 或付费附加服务。预算检查不能替代账号用量监控。
 
@@ -97,12 +97,38 @@ sudo lsof -nP -iTCP:8790 -sTCP:LISTEN
 
 首次安装脚本拒绝覆盖已有目录、用户或服务。检查暂存的 plist 与程序后再安装。安装结束后安全清除该次暂存目录。正式目录为 `/Library/DrawingStudio`。代码及配置由 root 持有，只有专用普通账号 `_drawingstudio` 可以写 `data/` 和 `config/private/`。该账号无交互 shell，不应加入 admin 组或获得完全磁盘访问权限。三个任务都通过目标 Mac 自带的 `/usr/bin/sandbox-exec` 禁止读写 `/Users`。该工具是旧版系统接口，换机时核对可用性和限制效果。若个人文件位于其他卷，还须将相应目录加入限制。不要将运行依赖软链接到个人主目录。没有磁盘加密时，文件权限无法防御物理读盘或 root。
 
-## 4. 校验与恢复
+## 4. 作品加密
+
+新作品在 Mac 上加密后才上传。Google Drive 中只有密文，看不到画面、提示词、参数、原文件名和项目名，仍能看到文件数量、大小、时间，以及哪些作品放在同一个随机名称的文件夹里。模型文件不加密，Colab 在生成时能看到明文。
+
+**第一次使用**：管理员在「设置 → 作品加密」生成密钥，下载备份文件并离线保存，勾选确认后启用。确认之前服务器不保存密钥。启用后，等待中的作品会自动归档。没有密钥时，作品只保存在本机，图库顶部会显示提示，不会改用明文上传。
+
+> **密钥丢失后，Drive 中的加密作品无法恢复。** 任何接口都不会再次显示密钥。请至少保存两份离线副本，不要放在 Google Drive、代码仓库或长期留在浏览器的下载目录。
+
+| 事项 | 说明 |
+| --- | --- |
+| 存放位置 | `config/private/media-keys.txt`，与 Drive 授权文件同目录，权限 0600，仅 `_drawingstudio` 可读。不进入每日备份、日志和发布包 |
+| 格式 | 标准 [age](https://age-encryption.org/v1) 文件。没有工作台时，也可用 `age -d -i 备份.agekey 文件.data.age > 作品` 解密 |
+| 文件名 | `ds1.<密钥标识>.<随机 ID>.<data、meta 或 project>.age` |
+| 更换密钥 | 生成或导入另一个密钥即可。新作品使用新密钥，旧作品仍需旧密钥，因此每一份备份都要保留。怀疑旧密钥泄露时，更换密钥不会重新加密已有作品 |
+| 传输 | 生成和导入时，密钥会经过 Cloudflare 的 HTTPS 连接。若不接受，可在 Mac 上用 `age-keygen` 生成，将 `AGE-SECRET-KEY-1` 开头的一行追加到上述文件末尾，并保持文件归属和权限 |
+
+**升级已有部署**：更新 `app/` 及虚拟环境（新增 `pyrage` 依赖）后重启后端。现有目录和 plist 不需要改动。
+
+**迁移旧作品（可选）**：旧的明文作品可以继续查看。点击「加密旧作品」后，服务会先同步图库，再逐项下载、加密、上传，记录新文件后才把明文移入回收站。中断或失败时，再次点击即可继续。
+
+- 明文会在 Drive 回收站中最多保留 30 天。确认作品正常后，在 Drive 清空回收站。永久删除会一并移除该文件的历史版本。
+- Drive 的活动记录可能仍显示旧文件名和旧项目名。Google 自身的备份保留期不受工作台控制。
+- 旧项目文件夹中如有工作台不认识的文件，文件夹会保留原名，需要手动处理。
+
+**恢复图库**：数据库备份可用时优先恢复数据库，再导入密钥。没有数据库时，重新授权 Drive，在设置中导入全部密钥备份，然后在图库点击「同步 Drive」。作品、参数、项目和归属会恢复。归档之后才修改的标签和收藏只存在于数据库备份中。缺少密钥时，同步会列出所需的密钥标识，不会改动 Drive 或已有数据。
+
+## 5. 校验与恢复
 
 - 以普通用户在独立测试目录运行 `uv venv --python 3.12`、`uv pip install -r requirements-test.txt`、`.venv/bin/python -m pytest -q backend`、`node --test web/src/*.test.js`。执行 `.venv/bin/python ops/macos/smoke_test.py` 可用三段静音 1080p 素材检查 200 MB 空闲和 1 GB 拼接 RSS 上限、Range、WebP、SSE 和进程重启。测试不会请求 GPU。
 - 线上核验访问控制、[SSE](https://developers.cloudflare.com/cloudflare-one/troubleshooting/tunnel/) 的首条注释和每 20 秒心跳、原生 ComfyUI WebSocket、授权媒体的 HTTP 206 与 `Content-Range`。免费套餐[请求体限制为 100 MB](https://developers.cloudflare.com/workers/platform/limits/)，包含表单开销。超时后先查任务或图库，避免重复提交。不要把免费 CDN 用作视频分发服务。[Cloudflare 视频与大文件限制](https://www.cloudflare.com/service-specific-terms-application-services/)不会因禁用缓存而自动豁免。大规模媒体使用前另行确认适用条款。
 - 服务每 5 分钟清理可再下载的原图和预览缓存（分别为 256 MiB 与 512 MiB）。闲置上传文件保留 24 小时，超过 256 MiB 时先清理最旧的文件。最近 5 分钟和排队或运行中使用的文件除外。待归档原件保留到 Drive 成功写入。系统运行时应监控本地可用磁盘。
 - 用 `sudo launchctl kickstart -k system/org.drawingstudio.tunnel` 测试单个连接重启。确认首页仍可加载并在恢复时自动刷新。仅在维护窗口重启后端或整台 Mac，确认登录桌面前服务即已恢复。核对 OAuth、任务和图库。断网时重连已知实例，已有 prompt ID 继续跟踪。已回收的实例、未确认提交的请求需管理员处理，避免重复申请 GPU 或生图。
-- 管理员在设置中分别为 Drive 和 Colab 选择「同源弹窗回调 (Web)」，点击「弹窗打开 Google 授权」。在 Google 页面确认账号和权限后，返回工作台运行连通性测试。授权后重启服务并在令牌过期后复测刷新。使用免费且已获准的 GPU 及测试素材完成开机、生图、查看和关机。#4 完成前请勿存放正式作品。
+- 管理员在设置中分别为 Drive 和 Colab 选择「同源弹窗回调 (Web)」，点击「弹窗打开 Google 授权」。在 Google 页面确认账号和权限后，返回工作台运行连通性测试。授权后重启服务并在令牌过期后复测刷新。使用免费且已获准的 GPU 及测试素材完成开机、生图、查看和关机。启用作品加密并保存好密钥备份后，再存放正式作品。
 - 用 `sudo launchctl kickstart system/org.drawingstudio.backup` 触发备份。检查日志、退出码与 R2 密文大小。在可信恢复机下载一个对象，然后执行 `python3.12 ops/macos/backup.py restore snapshot.tar.gz.age ./recovered -i /secure/backup.agekey`。目标必须不存在。程序会检查加密完整性、文件白名单和 SQLite 完整性。
-- 恢复到新机器时，先停止本应用的后台服务，保留一份原目录副本。把恢复的 `data/`、`config/private/` 和配置放回相同绝对路径并恢复专用账号权限。重新提供 Tunnel 和 R2 凭据、公钥及另存的媒体密钥。确认旧实例不再运行，核对 Colab 句柄和 Drive 归档后再启动服务。不要并行运行两份队列。
+- 恢复到新机器时，先停止本应用的后台服务，保留一份原目录副本。把恢复的 `data/`、`config/private/` 和配置放回相同绝对路径并恢复专用账号权限。重新提供 Tunnel 和 R2 凭据、公钥，并导入另存的作品加密密钥。确认旧实例不再运行，核对 Colab 句柄和 Drive 归档后再启动服务。不要并行运行两份队列。
