@@ -5,7 +5,8 @@ umask 077
 cd "$(dirname "$0")/../.."
 stage="${1:?Usage: stage.sh /absolute/path/to/new/staging}"
 [[ "$stage" == /* && ! -e "$stage" ]] || { echo "Choose a new absolute path." >&2; exit 1; }
-mkdir -p "$stage/app/ops" "$stage/config"
+mkdir -p "$stage/app/ops" "$stage/app/web/public" "$stage/config"
+cp web/public/privacy.html "$stage/app/web/public/"
 cp -R backend colab workflows requirements.txt LICENSE "$stage/app/"
 cp -R ops/macos "$stage/app/ops/"
 find "$stage/app" -name __pycache__ -type d -prune -exec rm -rf '{}' +

@@ -238,12 +238,21 @@ class Tasks:
             log.exception("Task event subscriber failed")
         return row
 
-    async def submit(self, params):
+    async def submit(self, params, *, principal=None):
         if not isinstance(params, dict):
             raise WorkflowError("任务参数应为对象")
         p = copy.deepcopy(params)
         extras = p.pop("comfy", {}) or {}
+        if not isinstance(extras, dict):
+            raise WorkflowError("comfy 参数应为对象")
         p.update(extras)
+        restricted = principal is not None and not principal.admin
+        for key in ('owner_id', 'role', 'principal', 'comfy'):
+            p.pop(key, None)
+        if restricted:
+            # Resolve every model from the server catalog, never a client-supplied Drive snapshot.
+            for key in ('model_snapshot', 'api_workflow', 'workflow_hash', 'fields'):
+                p.pop(key, None)
         models = self.db.list("models")
         reference = p.get("model") or p.get("checkpoint")
         selected = next((m for m in models if reference in (m.get("id"), m.get("name"), m.get("filename"), m.get("comfy_name"))), None) if reference else None
@@ -261,6 +270,10 @@ class Tasks:
                 defaults.pop("workflow_id", None)
         if defaults.get("input_image") and not defaults.get("image") and not str(defaults["input_image"]).startswith(("http:", "https:", "/api/")):
             defaults["image"] = defaults["input_image"]
+        if restricted:
+            for key in ('source_video_id', 'parent_id', 'image_id'):
+                if defaults.get(key):
+                    principal.require_owner(self.db.get('gallery', defaults[key]))
         source_video = None
         source_video_id = defaults.get("source_video_id")
         if source_video_id:
@@ -290,12 +303,30 @@ class Tasks:
             project_name = normalize_project_name(raw_project)
         except ValueError as exc:
             raise WorkflowError(str(exc)) from exc
+        if restricted and project_name:
+            if project_name not in self.db.gallery_project_stats(owner_id=principal.owner_id)['by_project']:
+                raise WorkflowError("请从自己的图库选择项目")
         defaults["project"] = project_name
         defaults.pop("album", None)
         built = self.workflows.build(defaults, models=models)
+        if restricted:
+            # Validate the compiled graph, including masks, references, keyframes and nested refiners.
+            # A user cannot fall through to an arbitrary file already on the shared GPU.
+            for node in built['prompt'].values():
+                cls = node['class_type']
+                if cls not in ('LoadImage', 'LoadImageMask', 'LoadVideo'):
+                    continue
+                is_video = cls == 'LoadVideo'
+                name = node['inputs'].get('file' if is_video else 'image')
+                if not isinstance(name, str) or not name or Path(name).name != name:
+                    raise WorkflowError("请上传自己的输入素材")
+                media = source_video if is_video else parent
+                if not media or name != media.get('filename'):
+                    principal.require_owner(self.db.get('uploads', name))
         # JSON round-trip guarantees DB-safe snapshot and isolates caller mutation.
         snapshot = json.loads(json.dumps(built["params"]))
         row = {"id": uuid.uuid4().hex, "status": "queued", "progress": 0,
+               "owner_id": principal.owner_id if principal else None, "restricted_inputs": restricted,
                "params": snapshot, "media_kind": self._task_media_kind(snapshot, built["prompt"]),
                "results": [], "error": None, "created_at": now(),
                "prompt": built["prompt"], "workflow_hash": built["workflow_hash"],
@@ -728,7 +759,17 @@ class Tasks:
                 continue
             local = root / "uploads" / Path(name).name
             gallery_record = None
-            if cls == "LoadVideo":
+            if row.get("restricted_inputs"):
+                owner = row.get('owner_id')
+                source_id = (row["params"].get("source_video_id") if cls == "LoadVideo"
+                             else row["params"].get("parent_id") or row["params"].get("image_id"))
+                source = self.db.get('gallery', source_id) if source_id else None
+                if source and source.get("filename") == name and owner and source.get("owner_id") == owner:
+                    gallery_record = source
+                    local = Path(source["local_path"])
+                elif not owner or (self.db.get("uploads", name) or {}).get("owner_id") != owner:
+                    raise WorkflowError("输入素材已失效，请重新上传")
+            elif cls == "LoadVideo":
                 source_video_id = row["params"].get("source_video_id")
                 if source_video_id and not local.is_file():
                     gallery_record = self.db.get("gallery", source_video_id)
@@ -748,7 +789,9 @@ class Tasks:
                 local.parent.mkdir(parents=True, exist_ok=True)
                 await self.drive.download(gallery_record["drive_file_id"], local)
             if not local.is_file():
-                # The caller may supply a filename already present in Comfy input.
+                if row.get("restricted_inputs"):
+                    raise WorkflowError("输入素材已失效，请重新上传")
+                # An admin can also reference a file already in Comfy input.
                 continue
             prepared = await asyncio.to_thread(self._prepare_video_for_h3, local, is_h3_continue) if cls == "LoadVideo" else local
             try:

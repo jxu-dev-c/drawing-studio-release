@@ -447,13 +447,15 @@ class BootstrapAndVpsFixesTests(unittest.IsolatedAsyncioTestCase):
             ):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
                     hdr = {'Authorization': f'Bearer {key}'}
-                    r_script = await client.get('/api/llm/deploy-script?preset_id=qwen4-35b-a3b-l4-ninfer', headers=hdr)
+                    self.assertEqual((await client.get('/api/llm/deploy-script', headers=hdr)).status_code, 403)
+                    client.cookies.set('drawing_session', auth_obj.issue_session())
+                    r_script = await client.get('/api/llm/deploy-script?preset_id=qwen4-35b-a3b-l4-ninfer')
                     self.assertEqual(r_script.status_code, 200)
                     body = r_script.json()
                     self.assertIn('ops/deploy_llm.py', body['cli_command'])
                     self.assertIn('qwen4-35b-a3b-l4-ninfer', body['cli_command'])
 
-                    r_sync = await client.post('/api/models/m-llm-1/sync', headers=hdr)
+                    r_sync = await client.post('/api/models/m-llm-1/sync')
                     self.assertEqual(r_sync.status_code, 400)
 
         for script in ('ops/deploy_llm.py', 'ops/download_models.py'):

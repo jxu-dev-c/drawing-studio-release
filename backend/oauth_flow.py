@@ -117,6 +117,10 @@ def resolve_callback_url(request, purpose: str) -> str:
     purpose = validate_purpose(purpose)
     if request is None:
         return f'/api/oauth/{purpose}/callback'
+    # Pin production redirects to the verified workbench origin, ignoring forwarded hosts.
+    trusted = getattr(getattr(request, 'state', None), 'workbench_origin', None)
+    if trusted:
+        return f'{trusted}/api/oauth/{purpose}/callback'
     headers = getattr(request, 'headers', {}) or {}
     raw_proto = headers.get('x-forwarded-proto') or getattr(request.url, 'scheme', 'http') or 'http'
     proto = raw_proto.split(',')[0].strip() or 'http'

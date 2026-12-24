@@ -38,6 +38,8 @@ class HomeMacTests(unittest.IsolatedAsyncioTestCase):
         for job in jobs.values():
             self.assertEqual(job['UserName'], '_drawingstudio')
             self.assertEqual(job['Umask'], 0o077)
+            self.assertEqual(job['ProgramArguments'][:2], ['/usr/bin/sandbox-exec', '-p'])
+            self.assertIn('(subpath "/Users")', job['ProgramArguments'][2])
         for key in ('backend', 'tunnel'):
             self.assertTrue(jobs[key]['KeepAlive'] and jobs[key]['RunAtLoad'])
         argv = jobs['backend']['ProgramArguments']

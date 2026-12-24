@@ -10,6 +10,9 @@ DATA = ROOT / 'data'
 USER = '_drawingstudio'
 PYTHON = str(APP / '.venv/bin/python')
 PATH = str(APP / 'bin') + ':/opt/homebrew/opt/ffmpeg-full/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+# A separate UID alone can still read world-readable files in personal home directories.
+SANDBOX = ['/usr/bin/sandbox-exec', '-p',
+           '(version 1)(allow default)(deny file-read* file-write* (subpath "/Users"))']
 
 
 def jobs():
@@ -34,7 +37,7 @@ def generate(directory):
         label = 'org.drawingstudio.' + name
         job = {
             'Label': label, 'UserName': USER, 'GroupName': USER,
-            'WorkingDirectory': str(APP), 'ProgramArguments': command,
+            'WorkingDirectory': str(APP), 'ProgramArguments': SANDBOX + command,
             'EnvironmentVariables': {
                 'PATH': PATH, 'HOME': str(DATA), 'TMPDIR': str(DATA / 'tmp'),
                 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONNOUSERSITE': '1', **env,

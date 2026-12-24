@@ -15,6 +15,8 @@ for job in backend tunnel backup; do
   plutil -lint "$stage/plists/org.drawingstudio.$job.plist"
 done
 for bin in cloudflared age rclone; do test -x "/opt/homebrew/bin/$bin"; done
+test -x /usr/bin/sandbox-exec
+test -f "$stage/app/web/public/privacy.html"
 test -x "$stage/app/bin/ffmpeg" || test -x /opt/homebrew/opt/ffmpeg-full/bin/ffmpeg || test -x /opt/homebrew/bin/ffmpeg
 test -x "$stage/app/bin/ffprobe" || test -x /opt/homebrew/opt/ffmpeg-full/bin/ffprobe || test -x /opt/homebrew/bin/ffprobe
 # Never adopt an unrelated account, UID, group, or launchd job.

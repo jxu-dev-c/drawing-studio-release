@@ -166,7 +166,7 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
 
             from . import main
             with patch.multiple(main, db=db, gallery=gallery, drive=fake_drive, DATA=root), \
-                 patch.object(main.auth, 'check', return_value='test'):
+                 patch.object(main.auth, 'check', return_value='session'):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
                     # 1. Paginated envelope
                     r1 = await client.get('/api/gallery?page=1&limit=2&order=desc')
@@ -247,7 +247,7 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
             # Move to another project -> Drive move_file called for both media + metadata
             from . import main
             with patch.multiple(main, db=db, gallery=gallery, drive=fake_drive, DATA=root), \
-                 patch.object(main.auth, 'check', return_value='test'):
+                 patch.object(main.auth, 'check', return_value='session'):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
                     # Bad project name rejected
                     bad = await client.post('/api/gallery/projects', json={'name': 'bad/name'})
@@ -361,7 +361,7 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
 
             from . import main
             with patch.multiple(main, db=db, gallery=gallery, drive=fake_drive, DATA=root), \
-                 patch.object(main.auth, 'check', return_value='test'):
+                 patch.object(main.auth, 'check', return_value='session'):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
                     # Import with project
                     imp = await client.post(
@@ -438,7 +438,7 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
 
             from . import main
             with patch.multiple(main, db=db, gallery=gallery, drive=fake_drive, DATA=root), \
-                 patch.object(main.auth, 'check', return_value='test'):
+                 patch.object(main.auth, 'check', return_value='session'):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
                     # /preview serves cached WebP with immutable header and 0 Drive downloads
                     prev_res = await client.get(f"/api/gallery/{rec['id']}/preview")

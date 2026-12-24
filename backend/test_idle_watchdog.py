@@ -205,7 +205,7 @@ class IdleWatchdogTests(unittest.IsolatedAsyncioTestCase):
 
             with patch.object(main, "runtime", rt), \
                  patch.object(main, "comfy", FakeProxyResp()), \
-                 patch.object(main.auth, "check", return_value="test"):
+                 patch.object(main.auth, "check", return_value="session"):
                 before = rt.last_activity
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
                     res = await client.post("/comfy/prompt", json={"prompt": {}})

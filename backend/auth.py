@@ -1,4 +1,4 @@
-"""Password login and revocable bearer keys for a single owner."""
+"""Development password sessions and revocable non-admin bearer keys."""
 import asyncio
 import hashlib
 import hmac
@@ -148,15 +148,16 @@ class Auth:
         return self._finish_login(ok, ip)
 
     def check(self, request):
-        session = request.cookies.get('drawing_session', '')
-        if session and self.sessions.get(digest(session), 0) > time.time():
-            return 'session'
         header = request.headers.get('authorization', '')
         if header.startswith('Bearer '):
             token_hash = digest(header[7:])
             for key in self.db.list('keys'):
                 if not key.get('revoked') and hmac.compare_digest(key.get('hash', ''), token_hash):
                     return key['id']
+        else:
+            session = request.cookies.get('drawing_session', '')
+            if self.has_session_token(session):
+                return 'session'
         raise HTTPException(401, '请先登录或提供有效 API Key')
 
     def key(self, name):

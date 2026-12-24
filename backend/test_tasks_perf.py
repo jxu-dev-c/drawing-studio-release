@@ -94,7 +94,7 @@ class TasksPerfAndSseTests(unittest.IsolatedAsyncioTestCase):
                 async def status(self):
                     return {'state': 'ready', 'gpu': 'A100'}
 
-            with patch.multiple(main, db=db2, runtime=FakeRuntime()), patch.object(main.auth, 'check', return_value='test'):
+            with patch.multiple(main, db=db2, runtime=FakeRuntime()), patch.object(main.auth, 'check', return_value='session'):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
                     # /api/runtime uses indexed count
                     rt = await client.get('/api/runtime')
@@ -278,7 +278,7 @@ class TasksPerfAndSseTests(unittest.IsolatedAsyncioTestCase):
 
             # /api/settings defaults comfy_workers to 1 and clamps out-of-range ints
             from . import main
-            with patch.object(main, 'db', db), patch.object(main, 'tasks', t), patch.object(main.auth, 'check', return_value='test'):
+            with patch.object(main, 'db', db), patch.object(main, 'tasks', t), patch.object(main.auth, 'check', return_value='session'):
                 db.delete('settings', 'main')
                 db.save('settings', {'id': 'main', 'mode': 'persistent'})
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:

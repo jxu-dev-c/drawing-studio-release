@@ -150,7 +150,7 @@ class Gallery:
             tmp_prev.unlink(missing_ok=True)
             raise
 
-    async def archive(self, task_id, content, filename, params, parent_id=None, project=None):
+    async def archive(self, task_id, content, filename, params, parent_id=None, project=None, *, owner_id=None):
         image_id = uuid.uuid4().hex
         suffix = Path(filename).suffix.lower()
         video = suffix in VIDEO_SUFFIXES
@@ -183,8 +183,10 @@ class Gallery:
             thumbnail.unlink(missing_ok=True)
             preview.unlink(missing_ok=True)
             raise
+        if owner_id is None:
+            owner_id = (self.db.get('tasks', task_id) or {}).get('owner_id')
         record = self.db.save('gallery', {
-            'id': image_id, 'task_id': task_id, 'filename': destination.name,
+            'id': image_id, 'task_id': task_id, 'owner_id': owner_id, 'filename': destination.name,
             'local_path': str(destination), 'local_cached': True,
             'width': width, 'height': height,
             'media_type': 'video' if video else 'image',
@@ -757,6 +759,7 @@ class Gallery:
         limit=None,
         paginated=False,
         include_workflow=False,
+        owner_id=None,
     ):
         effective_project = UNASSIGNED_PROJECT if project == UNASSIGNED_PROJECT else (normalize_project_name(project) if project else normalize_project_name(album))
         target_ids = None
@@ -784,11 +787,11 @@ class Gallery:
                 order=order,
                 page=page_num,
                 limit=page_size,
-                include_workflow=include_workflow,
+                include_workflow=include_workflow, owner_id=owner_id,
             )
             items, total = res['items'], res['total']
         else:
-            result = self.db.list('gallery')
+            result = [r for r in self.db.list('gallery') if owner_id is None or r.get('owner_id') == owner_id]
             if favorite:
                 result = [r for r in result if r.get('favorite')]
             if effective_project == UNASSIGNED_PROJECT:
@@ -837,14 +840,14 @@ class Gallery:
             }
         return items
 
-    def list_projects(self):
+    def list_projects(self, *, owner_id=None):
         if hasattr(self.db, 'gallery_project_stats'):
-            stats = self.db.gallery_project_stats()
+            stats = self.db.gallery_project_stats(owner_id=owner_id)
             by_project = stats['by_project']
             total = stats['total']
             unassigned_count = stats['unassigned_count']
         else:
-            rows = self.db.list('gallery')
+            rows = [r for r in self.db.list('gallery') if owner_id is None or r.get('owner_id') == owner_id]
             total = len(rows)
             unassigned_count = 0
             by_project = {}
@@ -859,7 +862,7 @@ class Gallery:
                     entry['latest_at'] = r.get('created_at') or ''
                     entry['cover_thumbnail_url'] = r.get('thumbnail_url')
 
-        saved_projects = {p.get('name') or p.get('id'): p for p in self.db.list('projects') if (p.get('name') or p.get('id'))}
+        saved_projects = {} if owner_id is not None else {p.get('name') or p.get('id'): p for p in self.db.list('projects') if (p.get('name') or p.get('id'))}
         projects = []
         all_names = sorted(set(by_project.keys()) | set(saved_projects.keys()), key=lambda n: (-(1 if by_project.get(n, {}).get('count') else 0), by_project.get(n, {}).get('latest_at') or saved_projects.get(n, {}).get('updated_at') or ''), reverse=False)
         for name in all_names:

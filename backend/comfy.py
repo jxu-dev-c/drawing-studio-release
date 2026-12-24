@@ -24,6 +24,62 @@ COMFY = '/content/DrawingStudio/ComfyUI'
 ALLOWED_PORTS = (8188, 8189, 8190, 8191)
 
 
+# Keep the native client's own socket reconnect logic. A failed handshake doesn't
+# expose HTTP status to JS, so check the workbench session outside the path rewrite.
+COMFY_BROWSER = b'''<script>(() => {
+  const send = window.fetch.bind(window);
+  const fix = u => {
+    try {
+      const x = new URL(u, location.href);
+      if (x.origin === location.origin && !x.pathname.startsWith('/comfy/')) {
+        x.pathname = '/comfy' + x.pathname;
+        return x.href;
+      }
+    } catch {}
+    return u;
+  };
+  let checking = false;
+  const checkSession = async () => {
+    if (checking) return;
+    checking = true;
+    try {
+      const r = await send('/api/auth/status', {redirect: 'manual', cache: 'no-store'});
+      if (r.type === 'opaqueredirect') {
+        location.replace('/comfy/');
+      } else if (r.status === 401 || r.status === 403 || (r.ok && (await r.json()).role !== 'admin')) {
+        location.replace('/');
+      }
+    } catch {} finally {
+      setTimeout(() => { checking = false; }, 2000);
+    }
+  };
+  window.addEventListener('online', checkSession);
+  window.addEventListener('storage', e => {
+    if (e.key === 'studio-session-changed') checkSession();
+  });
+  window.fetch = async (u, o) => {
+    try {
+      const r = await send(u instanceof Request ? new Request(fix(u.url), u) : fix(u), o);
+      if (r.status === 401 || r.status === 403) checkSession();
+      return r;
+    } catch (e) {
+      if (e.name !== 'AbortError') checkSession();
+      throw e;
+    }
+  };
+  window.WebSocket = class extends WebSocket {
+    constructor(u, p) {
+      const x = new URL(u, location.href);
+      if (x.host === location.host && !x.pathname.startsWith('/comfy/')) x.pathname = '/comfy' + x.pathname;
+      super(x.href, p);
+      if (x.host === location.host) this.addEventListener('close', checkSession);
+    }
+  };
+  const open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(m, u, ...a) { return open.call(this, m, fix(u), ...a); };
+})();</script>'''
+
+
 class SyncPollTimeoutError(AdapterError):
     pass
 
@@ -771,8 +827,7 @@ class Comfy:
             body = body.replace(b'="/assets/', b'="/comfy/assets/').replace(b"='/assets/", b"='/comfy/assets/")
             # Official frontend commonly constructs absolute /ws and /api URLs. Rewrite
             # same-origin paths centrally while leaving external extension URLs untouched.
-            shim = b'''<script>(()=>{const fix=u=>{try{const x=new URL(u,location.href);if(x.origin===location.origin&&!x.pathname.startsWith('/comfy/')){x.pathname='/comfy'+x.pathname;return x.href}}catch{}return u};const F=window.fetch;window.fetch=(u,o)=>F(u instanceof Request?new Request(fix(u.url),u):fix(u),o);const W=window.WebSocket;window.WebSocket=class extends W{constructor(u,p){const x=new URL(u,location.href);if(x.host===location.host&&!x.pathname.startsWith('/comfy/'))x.pathname='/comfy'+x.pathname;super(x.href,p)}};const O=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...a){return O.call(this,m,fix(u),...a)}})();</script>'''
-            body = body.replace(b'<head>', b'<head>' + shim, 1)
+            body = body.replace(b'<head>', b'<head>' + COMFY_BROWSER, 1)
         return Response(body, status_code=r['status'], headers=headers)
 
     async def _execution_control(self, source, payload, timeout=25):

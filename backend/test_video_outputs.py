@@ -53,7 +53,7 @@ class VideoOutputs(unittest.IsolatedAsyncioTestCase):
             source = Path(tmp) / 'fixture.mp4'
             subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x48:d=0.3', '-y', str(source)], check=True)
             row = await gallery.archive('t', source.read_bytes(), source.name, {})
-            with patch.multiple(main, db=db, gallery=gallery, DATA=Path(tmp)), patch.object(main.auth, 'check', return_value='test'):
+            with patch.multiple(main, db=db, gallery=gallery, DATA=Path(tmp)), patch.object(main.auth, 'check', return_value='session'):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
                     preview = await client.get('/api/gallery/' + row['id'] + '/media', headers={'Range':'bytes=0-15'})
                     self.assertEqual(preview.status_code, 206)

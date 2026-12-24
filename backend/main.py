@@ -1,15 +1,15 @@
-"""Drawing Studio: independent, single-user ComfyUI control plane."""
+"""Drawing Studio: single-instance ComfyUI control plane."""
 import asyncio
 import base64
 import copy
 import html
 import inspect
-import tempfile
 import json
 import logging
 import mimetypes
 import os
 import secrets
+import tempfile
 import time
 import uuid
 import weakref
@@ -18,12 +18,18 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request, UploadFile, File, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, File, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.requests import HTTPConnection
+
+from .access import (
+    CloudflareAccess, Principal, authorize, visible_list, visible_media, visible_model, visible_task,
+    visible_workflow,
+)
 from .media import save_media
 from .database import Database
-from .auth import Auth, password_hash, password_hash_async
+from .auth import Auth, digest, password_hash, password_hash_async
 from .gallery import Gallery, normalize_project_name, record_project
 
 mimetypes.add_type('image/webp', '.webp')
@@ -32,17 +38,22 @@ mimetypes.add_type('application/manifest+json', '.webmanifest')
 
 ROOT = Path(os.environ.get('DRAWING_ROOT', str(Path(__file__).resolve().parent.parent)))
 DATA = Path(os.environ.get('DRAWING_DATA', str(ROOT / 'data')))
+access = CloudflareAccess.configured()
 DATA.mkdir(parents=True, exist_ok=True)
 db = Database(DATA / 'studio.sqlite3')
 initial = db.get('settings', 'main')
 if not initial:
-    private = DATA / 'admin-password'
-    password = os.environ.get('DRAWING_PASSWORD') or secrets.token_urlsafe(18)
-    private.write_text(password, encoding='utf-8')
-    private.chmod(0o600)
-    db.save('settings', {'id': 'main', 'password_hash': password_hash(password), 'theme': 'system', 'mode': 'temporary', 'comfy_workers': 1, 'idle_minutes': 60, 'drive_root_name': 'DrawingStudio', 'prune_local_after_archive': True})
-    if os.environ.get('DRAWING_PRINT_INITIAL_PASSWORD') == '1':
-        print(f'[Drawing Studio] 初始管理员密码 (data/admin-password): {password}', flush=True)
+    initial = {'id': 'main', 'theme': 'system', 'mode': 'temporary', 'comfy_workers': 1,
+               'idle_minutes': 60, 'drive_root_name': 'DrawingStudio', 'prune_local_after_archive': True}
+    if not access:
+        private = DATA / 'admin-password'
+        password = os.environ.get('DRAWING_PASSWORD') or secrets.token_urlsafe(18)
+        private.write_text(password, encoding='utf-8')
+        private.chmod(0o600)
+        initial['password_hash'] = password_hash(password)
+        if os.environ.get('DRAWING_PRINT_INITIAL_PASSWORD') == '1':
+            print(f'[Drawing Studio] 初始管理员密码 (data/admin-password): {password}', flush=True)
+    db.save('settings', initial)
 auth = Auth(db)
 listeners = set()
 runtime = llm_runtime = cu_ledger = drive = comfy = workflows = tasks = gallery = oauth_flows = model_downloader = None
@@ -156,13 +167,19 @@ def emit(event, payload=None):
                 db.save('settings', {'id': 'main', 'last_gpu_endpoint': ep})
     message = {'event': event, 'data': payload}
     for queue in tuple(listeners):
+        principal = getattr(queue, 'principal', None)
+        outgoing = message
+        if principal and not principal.admin:
+            if event != 'task' or not isinstance(payload, dict) or payload.get('owner_id') != principal.owner_id:
+                continue
+            outgoing = {'event': 'task', 'data': visible_task(payload)}
         if queue.full():
             try:
                 queue.get_nowait()
             except asyncio.QueueEmpty:
                 pass
         try:
-            queue.put_nowait(message)
+            queue.put_nowait(outgoing)
         except asyncio.QueueFull:
             pass
 
@@ -250,28 +267,82 @@ async def lifespan(app):
         task.cancel()
 
 
-app = FastAPI(title='Drawing Studio', version='1.1.2', lifespan=lifespan)
+def still_valid(principal):
+    if principal.expires_at is not None and time.time() >= principal.expires_at:
+        return False
+    if principal.method == 'access':
+        return not db.get('logged_out', principal.session_id)
+    if principal.method == 'key':
+        key = db.get('keys', principal.session_id)
+        return bool(key and not key.get('revoked'))
+    return auth.sessions.get(principal.session_id, 0) > time.time()
+
+
+async def identify(connection):
+    if access:
+        principal = await access.verify(connection)
+        if not still_valid(principal):
+            raise HTTPException(401, '登录已过期，请重新登录')
+        return principal
+    local = auth.check(connection)
+    if local == 'session':
+        session_id = digest(connection.cookies.get('drawing_session', ''))
+        return Principal('local', 'admin', 'password', auth.sessions.get(session_id), session_id)
+    return Principal('key:' + local, 'user', 'key', session_id=local)
+
+
+async def require_permission(connection: HTTPConnection):
+    if connection.scope['type'] == 'websocket':
+        try:
+            principal = await identify(connection)
+        except HTTPException as exc:
+            raise WebSocketException(code=4401 if exc.status_code == 401 else 4403) from None
+        if not principal.admin or not _is_same_origin_websocket(connection):
+            raise WebSocketException(code=4403)
+        connection.state.principal = principal
+        return
+    principal = getattr(connection.state, 'principal', None)
+    if principal:
+        authorize(principal, connection.method, connection.scope['route'].path, connection.path_params, db)
+
+
+app = FastAPI(title='Drawing Studio', version='1.1.2', lifespan=lifespan,
+              dependencies=[Depends(require_permission)])
+
+LOCAL_PUBLIC = {
+    ('POST', '/api/auth/login'), ('GET', '/api/auth/status'), ('GET', '/api/health'),
+    ('GET', '/api/oauth/colab/callback'), ('GET', '/api/oauth/drive/callback'),
+}
 
 
 @app.middleware('http')
 async def authenticate(request: Request, call_next):
-    protected = request.url.path.startswith(('/api/', '/v1/', '/comfy/'))
-    public_paths = {
-        '/api/auth/login',
-        '/api/auth/status',
-        '/api/health',
-        '/api/oauth/colab/callback',
-        '/api/oauth/drive/callback',
-    }
-    if protected and request.url.path not in public_paths:
+    path = request.url.path
+    static = request.method in ('GET', 'HEAD') and (
+        path in {'/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'}
+        or path.startswith('/assets/'))
+    public = (request.method, path) == ('GET', '/privacy')
+    principal = None
+    if not public and (access or ((request.method, path) not in LOCAL_PUBLIC and not static)):
         try:
-            request.state.identity = auth.check(request)
+            principal = request.state.principal = await identify(request)
+            if access:
+                request.state.workbench_origin = access.origin
+            if access and path == '/api/auth/login':
+                raise HTTPException(403, '生产环境已关闭密码登录')
+            if not principal.admin and not static and not path.startswith(('/api/', '/v1/')):
+                raise HTTPException(403, '需要管理员权限')
         except HTTPException as exc:
-            return JSONResponse({'detail': exc.detail}, status_code=exc.status_code, headers=getattr(exc, 'headers', None))
+            return JSONResponse({'detail': exc.detail, 'mode': 'access' if access else 'local'},
+                                status_code=exc.status_code, headers={'Cache-Control': 'private, no-store', **(exc.headers or {})})
     started = time.monotonic()
     response = await call_next(request)
-    if request.url.path.startswith(('/v1/', '/api/llm/v1/')):
-        db.save('requests', {'path': request.url.path, 'status': response.status_code, 'duration': round(time.monotonic() - started, 3), 'key_id': getattr(request.state, 'identity', '')})
+    if path.startswith(('/v1/', '/api/llm/v1/')):
+        db.save('requests', {'path': path, 'status': response.status_code, 'duration': round(time.monotonic() - started, 3),
+                             'key_id': principal.session_id if principal and principal.method == 'key' else ''})
+    if access and not public:
+        response.headers['Cache-Control'] = 'private, no-store, no-transform'
+        response.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     return response
 
@@ -294,10 +365,23 @@ async def health():
 @app.get('/api/auth/status')
 async def auth_status(request: Request):
     try:
-        auth.check(request)
-        return {'authenticated': True}
+        principal = request.state.principal if access else await identify(request)
     except HTTPException:
-        return {'authenticated': False}
+        return {'authenticated': False, 'mode': 'local'}
+    return {'authenticated': True, 'mode': 'access' if access else 'local', 'role': principal.role,
+            'user_id': principal.owner_id, 'expires_at': principal.expires_at}
+
+
+@app.get('/privacy', include_in_schema=False)
+async def privacy():
+    page = DIST / 'privacy.html'
+    return FileResponse(page if page.is_file() else ROOT / 'web/public/privacy.html', media_type='text/html')
+
+
+@app.get('/api/availability')
+async def availability():
+    # The drawing form only needs readiness, never the runtime handle, logs or account.
+    return {'state': 'ready' if (getattr(runtime, 'handle', None) or {}).get('state') == 'ready' else 'off'}
 
 
 @app.post('/api/auth/login')
@@ -314,6 +398,13 @@ async def login(request: Request):
 
 @app.post('/api/auth/logout')
 async def logout(request: Request):
+    if access:
+        principal = request.state.principal
+        db.save('logged_out', {'id': principal.session_id, 'expires_at': principal.expires_at})
+        for record in db.list('logged_out'):
+            if record['expires_at'] <= time.time():
+                db.delete('logged_out', record['id'])
+        return {'ok': True, 'logout_url': '/cdn-cgi/access/logout'}
     auth.revoke_session(request.cookies.get('drawing_session', ''))
     response = JSONResponse({'ok': True})
     response.delete_cookie('drawing_session')
@@ -408,6 +499,8 @@ async def update_settings(request: Request):
     patch = {k: v for k, v in raw_patch.items() if k in WRITABLE_SETTINGS_FIELDS}
     password_changed = False
     new_password = patch.pop('password', None)
+    if access and new_password:
+        raise HTTPException(403, '生产环境已关闭密码登录')
     if isinstance(new_password, str) and new_password:
         patch['password_hash'] = await password_hash_async(new_password)
         password_changed = True
@@ -1142,11 +1235,13 @@ async def reset_cu_totals(request: Request):
 
 
 @app.get('/api/models')
-async def list_models(kind: str = '', q: str = '', favorite: bool = False, status: str = ''):
+async def list_models(request: Request, kind: str = '', q: str = '', favorite: bool = False, status: str = ''):
     rt_handle = getattr(runtime, 'handle', None) if runtime is not None else None
     if isinstance(rt_handle, dict) and rt_handle.get('state') == 'off' and not any(lock.locked() for lock in sync_locks.values()):
         _reset_gpu_model_states(reason='runtime_off_poll', include_syncing=False)
     rows = db.list('models')
+    if not request.state.principal.admin:
+        rows = [visible_model(row) for row in rows]
     if kind:
         rows = [r for r in rows if r.get('kind') == kind]
     if q:
@@ -1502,8 +1597,9 @@ async def remove_preset(preset_id: str):
 
 
 @app.get('/api/workflows')
-async def list_workflows():
-    return workflows.list()
+async def list_workflows(request: Request):
+    rows = workflows.list()
+    return rows if request.state.principal.admin else visible_list(rows, visible_workflow)
 
 
 @app.post('/api/workflows/sync-defaults')
@@ -1518,11 +1614,11 @@ async def seedvr2_catalog():
 
 
 @app.get('/api/workflows/{workflow_id}')
-async def get_workflow(workflow_id: str):
+async def get_workflow(workflow_id: str, request: Request):
     result = workflows.get(workflow_id)
     if not result:
         raise HTTPException(404, '工作流不存在')
-    return result
+    return result if request.state.principal.admin else visible_workflow(result)
 
 
 @app.post('/api/workflows')
@@ -1540,6 +1636,7 @@ async def delete_workflow(workflow_id: str):
 
 @app.get('/api/tasks')
 async def task_list(
+    request: Request,
     status: str = '',
     kind: str = '',
     model: str = '',
@@ -1549,8 +1646,10 @@ async def task_list(
     paginated: bool = False,
     include_active: bool = False,
 ):
+    principal = request.state.principal
     if hasattr(db, 'query_tasks'):
-        return db.query_tasks(
+        result = db.query_tasks(
+            owner_id=principal.scope,
             status=status,
             kind=kind,
             model=model,
@@ -1560,37 +1659,41 @@ async def task_list(
             paginated=paginated,
             include_active=include_active,
         )
-    rows = db.list('tasks')
-    images = db.ids('gallery') if hasattr(db, 'ids') else {r['id'] for r in db.list('gallery')}
+        return result if principal.admin else visible_list(result, visible_task)
+    rows = [r for r in db.list('tasks') if principal.admin or r.get('owner_id') == principal.scope]
+    images = {r['id'] for r in db.list('gallery') if principal.admin or r.get('owner_id') == principal.scope}
     visible = []
     for row in rows:
         results = [r for r in row.get('results', []) if (r if isinstance(r, str) else r.get('id')) in images]
         if row.get('status') == 'completed' and not results:
             continue
         visible.append({**row, 'results': results})
-    return visible
+    return visible if principal.admin else visible_list(visible, visible_task)
 
 
 @app.post('/api/tasks', status_code=202)
 async def submit_task(request: Request):
-    return await tasks.submit(await request.json())
+    principal = request.state.principal
+    row = await tasks.submit(await request.json(), principal=principal)
+    return row if principal.admin else visible_task(row)
 
 
 @app.get('/api/tasks/{task_id}')
-async def task_status(task_id: str):
+async def task_status(task_id: str, request: Request):
     row = db.get('tasks', task_id)
     if not row:
         raise HTTPException(404, '任务不存在')
-    return row
+    return row if request.state.principal.admin else visible_task(row)
 
 
 @app.post('/api/tasks/{task_id}/cancel')
-async def cancel_task(task_id: str):
-    return await tasks.cancel(task_id)
+async def cancel_task(task_id: str, request: Request):
+    row = await tasks.cancel(task_id)
+    return row if request.state.principal.admin else visible_task(row)
 
 
 @app.post('/api/uploads')
-async def upload_image(file: UploadFile = File(...)):
+async def upload_image(request: Request, file: UploadFile = File(...)):
     suffix = Path(file.filename or '').suffix.lower()
     video_suffixes = {'.mp4', '.webm', '.mov', '.mkv'}
     is_video_file = suffix in video_suffixes or (file.content_type or '').startswith('video/')
@@ -1620,6 +1723,7 @@ async def upload_image(file: UploadFile = File(...)):
     except BaseException:
         path.unlink(missing_ok=True)
         raise
+    db.save('uploads', {'id': filename, 'owner_id': request.state.principal.owner_id})
     return {'id': filename, 'path': filename, 'url': '/api/uploads/' + filename, 'media_type': 'video' if is_video_file else 'image'}
 
 
@@ -1633,6 +1737,7 @@ async def uploaded_file(filename: str):
 
 @app.get('/api/gallery')
 async def list_gallery(
+    request: Request,
     q: str = '',
     favorite: bool = False,
     album: str = '',
@@ -1649,16 +1754,19 @@ async def list_gallery(
     include_workflow: bool = False,
 ):
     models = db.list('models')
-    return gallery.filtered(
+    principal = request.state.principal
+    result = gallery.filtered(
         q, favorite, album, model, date, tag,
         order=order, models=models, project=project, media_type=media_type,
-        lora=lora, page=page, limit=limit, paginated=paginated, include_workflow=include_workflow,
+        lora=lora, page=page, limit=limit, paginated=paginated,
+        include_workflow=include_workflow and principal.admin, owner_id=principal.scope,
     )
+    return result if principal.admin else visible_list(result, visible_media)
 
 
 @app.get('/api/gallery/projects')
-async def list_gallery_projects():
-    return gallery.list_projects()
+async def list_gallery_projects(request: Request):
+    return gallery.list_projects(owner_id=request.state.principal.scope)
 
 
 @app.post('/api/gallery/projects', status_code=201)
@@ -1712,7 +1820,7 @@ async def import_image(request: Request):
             params['project'] = project_name
         else:
             params.pop('project', None)
-    return await gallery.archive('import', file.file, file.filename, params, project=project_name)
+    return await gallery.archive('import', file.file, file.filename, params, project=project_name, owner_id=request.state.principal.owner_id)
 
 
 @app.post('/api/gallery/batch')
@@ -1720,6 +1828,15 @@ async def gallery_batch(request: Request):
     body = await request.json()
     ids = body.get('ids', [])
     action = body.get('action')
+    principal = request.state.principal
+    if not isinstance(ids, list) or any(not isinstance(item, str) for item in ids):
+        raise HTTPException(400, '作品列表无效')
+    if not principal.admin:
+        if action not in {'download', 'tag', 'favorite', 'delete'}:
+            raise HTTPException(403, '需要管理员权限')
+        # Validate the complete selection before making even the first change.
+        for image_id in ids:
+            principal.require_owner(db.get('gallery', image_id))
     if action == 'download':
         output = tempfile.TemporaryFile()
         try:
@@ -1729,7 +1846,8 @@ async def gallery_batch(request: Request):
                     if row:
                         path = await image_path(row)
                         await asyncio.to_thread(z.write, path, row['filename'])
-                        z.writestr(image_id + '.json', json.dumps(row.get('params') or {}, ensure_ascii=False))
+                        params = row.get('params') if principal.admin else visible_media(row)['params']
+                        z.writestr(image_id + '.json', json.dumps(params or {}, ensure_ascii=False))
             size = output.tell()
             output.seek(0)
         except BaseException:
@@ -1768,22 +1886,22 @@ async def concat_gallery_videos(request: Request):
     from .workflows import parse_video_crf
     body = await request.json()
     ids = body.get('ids') or []
-    if not isinstance(ids, list) or len(ids) < 2:
+    if not isinstance(ids, list) or len(ids) < 2 or any(not isinstance(item, str) for item in ids):
         raise HTTPException(400, '请按顺序选择至少 2 段视频进行拼接')
     trim = int(body.get('trim_overlap_frames') or 0)
     crf = parse_video_crf(body.get('video_crf'), default=15)
-    rows, paths = [], []
-    for video_id in ids:
-        row = await image_info(video_id)
+    principal = request.state.principal
+    rows = [principal.require_owner(db.get('gallery', video_id)) for video_id in ids]
+    paths = []
+    for row in rows:
         if row.get('media_type') != 'video':
-            raise HTTPException(400, f'作品 {video_id} 不是视频，无法拼接')
-        rows.append(row)
+            raise HTTPException(400, '只能拼接视频作品')
         paths.append(await image_path(row, trim=False))
     tmp_dir = DATA / 'uploads'
     tmp_dir.mkdir(exist_ok=True)
     tmp_out = tmp_dir / f'concat-{uuid.uuid4().hex}.mp4'
     first_params = rows[0].get('params') or {}
-    if 'project' in body or 'album' in body:
+    if principal.admin and ('project' in body or 'album' in body):
         project_name = normalize_project_name(body.get('project') if 'project' in body else body.get('album'))
     else:
         project_name = record_project(rows[0])
@@ -1801,7 +1919,9 @@ async def concat_gallery_videos(request: Request):
         metadata['project'] = project_name
     try:
         await asyncio.to_thread(gallery.concat_videos, paths, tmp_out, trim, crf)
-        return await gallery.archive('concat', tmp_out, tmp_out.name, metadata, parent_id=ids[0], project=project_name)
+        result = await gallery.archive('concat', tmp_out, tmp_out.name, metadata, parent_id=ids[0],
+                                       project=project_name, owner_id=principal.owner_id)
+        return result if principal.admin else visible_media(result)
     finally:
         tmp_out.unlink(missing_ok=True)
         if gallery.should_prune_local():
@@ -1819,12 +1939,14 @@ def _require_gallery_row(image_id: str):
 
 
 @app.get('/api/gallery/{image_id}')
-async def image_info(image_id: str):
+async def image_info(image_id: str, request: Request):
     row = _require_gallery_row(image_id)
     project = record_project(row)
-    related = db.gallery_related(image_id, row.get('parent_id')) if hasattr(db, 'gallery_related') else []
+    principal = request.state.principal
+    related = db.gallery_related(image_id, row.get('parent_id'), owner_id=principal.scope) if hasattr(db, 'gallery_related') else []
     preview_url = row.get('preview_url') or ('/api/gallery/' + image_id + '/preview')
-    return {**row, 'project': project, 'album': project, 'preview_url': preview_url, 'related': related}
+    result = {**row, 'project': project, 'album': project, 'preview_url': preview_url, 'related': related}
+    return result if principal.admin else visible_media(result)
 
 
 @app.patch('/api/gallery/{image_id}')
@@ -1832,6 +1954,8 @@ async def update_image(image_id: str, request: Request):
     _require_gallery_row(image_id)
     body = await request.json()
     if 'project' in body or 'album' in body:
+        if not request.state.principal.admin:
+            raise HTTPException(403, '需要管理员权限')
         target_project = body['project'] if 'project' in body else body['album']
         try:
             await gallery.move_to_project(image_id, target_project)
@@ -1840,7 +1964,8 @@ async def update_image(image_id: str, request: Request):
     updates = {k: v for k, v in body.items() if k in {'favorite', 'tags'}}
     saved = db.save('gallery', {'id': image_id, **updates}) if updates else db.get('gallery', image_id)
     project = record_project(saved)
-    return {**saved, 'project': project, 'album': project}
+    result = {**saved, 'project': project, 'album': project}
+    return result if request.state.principal.admin else visible_media(result)
 
 
 async def image_path(row, *, trim=True):
@@ -1931,12 +2056,15 @@ async def extract_gallery_frame(image_id: str, request: Request):
     except Exception:
         body = {}
     position = (body or {}).get('position', 'last')
+    if position not in ('first', 'last'):
+        raise HTTPException(400, 'position 只支持 first 或 last')
     source = await image_path(row)
     folder = DATA / 'uploads'
     folder.mkdir(exist_ok=True)
     filename = f'frame-{image_id[:8]}-{position}-{uuid.uuid4().hex[:8]}.png'
     dest = folder / filename
     await asyncio.to_thread(gallery.extract_frame, source, dest, position)
+    db.save('uploads', {'id': filename, 'owner_id': request.state.principal.owner_id})
     return {'id': filename, 'path': filename, 'url': '/api/uploads/' + filename, 'position': position, 'source_video_id': image_id}
 
 
@@ -1965,15 +2093,27 @@ async def delete_image(image_id: str):
 @app.get('/api/events')
 async def events(request: Request):
     queue = asyncio.Queue(maxsize=256)
+    principal = getattr(getattr(request, 'state', None), 'principal', None)
+    queue.principal = principal
+
     async def stream():
         listeners.add(queue)
         try:
             yield ': connected\n\n'
             while not await request.is_disconnected():
+                timeout = 20
+                if principal and principal.expires_at:
+                    timeout = min(timeout, max(0, principal.expires_at - time.time()))
                 try:
-                    event = await asyncio.wait_for(queue.get(), 20)
-                    yield 'data: ' + json.dumps(event, ensure_ascii=False) + '\n\n'
+                    event = await asyncio.wait_for(queue.get(), timeout)
                 except asyncio.TimeoutError:
+                    event = None
+                if principal and not still_valid(principal):
+                    yield 'event: expired\ndata: {}\n\n'
+                    return
+                if event:
+                    yield 'data: ' + json.dumps(event, ensure_ascii=False) + '\n\n'
+                else:
                     yield ': heartbeat\n\n'
         finally:
             listeners.discard(queue)
@@ -2352,7 +2492,7 @@ async def image_generation(body, request):
     for k in ('input_image', 'mask', 'mode', 'project', 'album'):
         if body.get(k):
             params[k] = body[k]
-    task = await tasks.submit(params)
+    task = await tasks.submit(params, principal=request.state.principal)
     while task['status'] in {'queued', 'running'}:
         await asyncio.sleep(1)
         task = db.get('tasks', task['id'])
@@ -2360,7 +2500,7 @@ async def image_generation(body, request):
         return api_error(task.get('error') or task['status'], 'generation_failed', 500)
     data = []
     for result in task.get('results', []):
-        row = db.get('gallery', result if isinstance(result, str) else result['id'])
+        row = request.state.principal.require_owner(db.get('gallery', result if isinstance(result, str) else result['id']))
         path = await image_path(row)
         # URL responses retain the same authentication as the private gallery.
         if body.get('response_format') == 'url':
@@ -2386,10 +2526,10 @@ async def openai_edit(request: Request):
         file = form.get('image') or form.get('image[]')
         if not file:
             return api_error('缺少 image', 'missing_image', 400)
-        body['input_image'] = (await upload_image(file))['path']
+        body['input_image'] = (await upload_image(request, file))['path']
         mask = form.get('mask')
         if mask:
-            body['mask'] = (await upload_image(mask))['path']
+            body['mask'] = (await upload_image(request, mask))['path']
         if 'n' in body:
             body['n'] = int(body['n'])
     body['mode'] = 'inpaint' if body.get('mask') else 'img2img'
@@ -2405,34 +2545,33 @@ async def comfy_proxy(path: str, request: Request):
 
 
 def _is_same_origin_websocket(websocket: WebSocket) -> bool:
-    origin = (websocket.headers.get('origin') or '').strip()
-    if not origin:
+    origins = websocket.headers.getlist('origin')
+    if len(origins) != 1 or not origins[0]:
         return False
+    origin = origins[0]
+    if access:
+        return origin == access.origin
     parsed = urlsplit(origin)
-    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
-        return False
-    origin_host = parsed.netloc.lower()
-    candidates = set()
-    for raw in (websocket.headers.get('x-forwarded-host'), websocket.headers.get('host'), websocket.url.netloc):
-        if raw:
-            val = raw.split(',')[0].strip().lower()
-            if val:
-                candidates.add(val)
-    return origin_host in candidates
+    return parsed.scheme in ('http', 'https') and bool(parsed.netloc) and parsed.netloc.lower() == websocket.headers.get('host', '').lower()
 
 
 @app.websocket('/comfy/ws')
 async def comfy_websocket(websocket: WebSocket):
-    try:
-        identity = auth.check(websocket)
-    except HTTPException:
-        await websocket.close(code=4401)
-        return
-    if identity == 'session' and not _is_same_origin_websocket(websocket):
-        await websocket.close(code=4403)
-        return
     _touch_runtime_activity()
-    await comfy.websocket_proxy(websocket)
+    proxy = asyncio.create_task(comfy.websocket_proxy(websocket))
+    try:
+        while not proxy.done():
+            principal = websocket.state.principal
+            deadline = min(5, max(0, principal.expires_at - time.time())) if principal.expires_at else 5
+            if not still_valid(principal):
+                await websocket.close(code=4401)
+                return
+            await asyncio.wait({proxy}, timeout=deadline)
+        await proxy
+    finally:
+        if not proxy.done():
+            proxy.cancel()
+            await asyncio.gather(proxy, return_exceptions=True)
 
 
 DIST = Path(os.environ.get('DRAWING_WEB_DIST', str(ROOT / 'web' / 'dist')))

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Cpu, PenLine, Boxes, Images, Settings, Check, LogIn, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
+import { Cpu, PenLine, Boxes, Images, Settings, Check, LogOut, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
 import { api, list, post, resetDemo } from './api';
 import { IconButton, ErrorBox, ErrorBoundary, Status, TaskStatus, TaskProgress, isTaskActive, taskStage } from './ui';
 import Machine from './pages/Machine';
@@ -11,7 +11,6 @@ import Models from './pages/Models';
 import Gallery from './pages/Gallery';
 import Tasks from './pages/Tasks';
 import SettingsPanel from './pages/Settings';
-import { Button } from './ui';
 
 const pages = [
   ['draw', '绘图', PenLine],
@@ -48,7 +47,9 @@ const stored = (key, fallback) => {
   }
 };
 
-export default function App() {
+export default function App({ session, onLogout }) {
+  const admin = session.role === 'admin';
+  const keepDrafts = session.mode !== 'access';
   const [page, setPage] = useState('draw');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [runtime, setRuntime] = useState(null);
@@ -65,15 +66,12 @@ export default function App() {
   const [errors, setErrors] = useState({});
   const [theme, setTheme] = useState(() => stored('studio-theme', 'light'));
   const [params, setParams] = useState(() => {
-    const savedDraft = stored('studio-draft', null);
+    const savedDraft = keepDrafts && stored('studio-draft', null);
     if (savedDraft) return { ...defaultParams, ...savedDraft };
     return __DEMO_MODE__ ? { ...defaultParams, ...DEMO_DEFAULT_DRAFT } : { ...defaultParams };
   });
-  const [login, setLogin] = useState(false);
+  const [streamAttempt, setStreamAttempt] = useState(0);
   const [notice, setNotice] = useState('');
-  const [loginError, setLoginError] = useState('');
-  const [password, setPassword] = useState('');
-  const [logging, setLogging] = useState(false);
   const [floatMinimized, setFloatMinimized] = useState(false);
   const [pendingAutoGen, setPendingAutoGen] = useState(null);
   const autoGenFiredRef = useRef(new Set());
@@ -107,7 +105,9 @@ export default function App() {
   }, []);
 
   const refresh = useCallback(async (keys = ['runtime', 'llm_runtime', 'llm_presets', 'cu_summary', 'settings', 'models', 'model_downloads', 'tasks', 'presets', 'workflows']) => {
+    if (!admin) keys = keys.filter(key => ['runtime', 'models', 'tasks', 'workflows'].includes(key));
     const urlMap = {
+      runtime: admin ? '/api/runtime' : '/api/availability',
       llm_runtime: '/api/llm/runtime',
       llm_presets: '/api/llm/presets',
       cu_summary: '/api/cu/summary',
@@ -176,14 +176,12 @@ export default function App() {
         });
       }),
     );
-  }, [refreshProjects]);
+  }, [admin, refreshProjects]);
 
   const modelDownloadsRef = useRef(modelDownloads);
   useEffect(() => { modelDownloadsRef.current = modelDownloads; }, [modelDownloads]);
 
   useEffect(() => {
-    const unauthorized = () => setLogin(true);
-    window.addEventListener('studio:unauthorized', unauthorized);
     refresh();
     refreshProjects();
     let timerId = null;
@@ -202,7 +200,6 @@ export default function App() {
     timerId = setTimeout(poll, 4000);
     return () => {
       if (timerId) clearTimeout(timerId);
-      window.removeEventListener('studio:unauthorized', unauthorized);
     };
   }, [refresh, refreshProjects]);
 
@@ -226,17 +223,29 @@ export default function App() {
         window.removeEventListener('studio:task-event', onTask);
       };
     }
-    if (login || typeof EventSource === 'undefined') {
+    if (typeof EventSource === 'undefined') {
       sseConnectedRef.current = false;
       return;
     }
     const es = new EventSource('/api/events', { withCredentials: true });
+    let retry;
     es.onopen = () => {
       sseConnectedRef.current = true;
+      if (streamAttempt) {
+        refresh();
+        refreshProjects();
+        window.dispatchEvent(new Event('studio:refresh'));
+      }
     };
-    es.onerror = () => {
+    const reconnect = () => {
+      es.close();
       sseConnectedRef.current = false;
+      window.dispatchEvent(new Event('studio:session-check'));
+      clearTimeout(retry);
+      retry = setTimeout(() => setStreamAttempt(n => n + 1), 3500);
     };
+    es.onerror = reconnect;
+    es.addEventListener('expired', reconnect);
     es.onmessage = msg => {
       sseConnectedRef.current = true;
       if (!msg?.data) return;
@@ -284,8 +293,9 @@ export default function App() {
     return () => {
       sseConnectedRef.current = false;
       es.close();
+      clearTimeout(retry);
     };
-  }, [login, refreshProjects]);
+  }, [streamAttempt, refresh, refreshProjects]);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -301,8 +311,8 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    try { localStorage.setItem('studio-draft', JSON.stringify(params)); } catch {}
-  }, [params]);
+    if (keepDrafts) { try { localStorage.setItem('studio-draft', JSON.stringify(params)); } catch {} }
+  }, [params, keepDrafts]);
 
   useEffect(() => {
     if (!notice) return;
@@ -471,6 +481,8 @@ export default function App() {
   }, []);
 
   const common = {
+    admin,
+    keepDrafts,
     runtime,
     runtimeError: errors.runtime,
     runtimeAction,
@@ -592,6 +604,7 @@ export default function App() {
           </div>
 
           <div className="title-right">
+            {admin && <>
             <button
               className={`gpu-entry llm-entry ${page === 'llm' ? 'active' : ''} ${!llmRuntime?.state || llmRuntime.state === 'off' ? 'is-off' : ''}`.trim()}
               aria-label="LLM 大模型运行时管理"
@@ -613,10 +626,18 @@ export default function App() {
               )}
             </button>
             <IconButton icon={Settings} label="设置" onClick={() => setSettingsOpen(true)} />
+            </>}
+            {!__DEMO_MODE__ && (
+              <div className="session-controls">
+                <span className="session-role">{admin ? '管理员' : '成员'}</span>
+                <IconButton icon={LogOut} label="退出登录" onClick={onLogout} />
+              </div>
+            )}
           </div>
         </header>
 
         <ErrorBox error={errors.runtime} retry={() => refresh(['runtime'])} />
+        {admin && <>
         <div hidden={page !== 'machine'}>
           <ErrorBoundary name="machine" title="机器与额度页面渲染异常">
             <Machine {...common} openSettings={() => setSettingsOpen(true)} />
@@ -640,6 +661,7 @@ export default function App() {
             />
           </ErrorBoundary>
         </div>
+        </>}
         <div hidden={page !== 'tasks'}>
           <ErrorBoundary name="tasks" title="任务队列页面渲染异常">
             <Tasks {...common} active={page === 'tasks'} error={errors.tasks} />
@@ -711,65 +733,8 @@ export default function App() {
         </aside>
       )}
       {notice && <div className="toast" role="status"><Check size={16} />{notice}</div>}
-      {settingsOpen && (
-        <SettingsPanel settings={settings} theme={theme} setTheme={setTheme} onClose={() => setSettingsOpen(false)} refresh={refresh} setNotice={setNotice} initialError={errors.settings} />
-      )}
-      {login && (
-        <div className="login-backdrop">
-          <form
-            className="login-card"
-            onSubmit={async e => {
-              e.preventDefault();
-              setLogging(true);
-              setLoginError('');
-              try {
-                await post('/api/auth/login', { password });
-                setPassword('');
-                setLogin(false);
-                await refresh();
-                await refreshProjects();
-                window.dispatchEvent(new Event('studio:refresh'));
-              } catch (e) {
-                setLoginError(e.message);
-              } finally {
-                setLogging(false);
-              }
-            }}
-          >
-            <span className="brand-mark"><PenLine size={22} /></span>
-            <h2>欢迎回到 Drawing Studio</h2>
-            <p className="muted">输入管理员密码，打开你的私人工作台。</p>
-            <label className="field">
-              <span>管理员密码</span>
-              <input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required autoFocus />
-            </label>
-            <ErrorBox error={loginError} />
-            <Button primary type="submit" disabled={logging}>
-              <LogIn size={17} />
-              {logging ? '正在登录…' : '进入工作台'}
-            </Button>
-            {typeof window !== 'undefined' && window.DrawingStudioAndroid?.getLocalAdminPassword && (() => {
-              const localPw = window.DrawingStudioAndroid.getLocalAdminPassword();
-              if (!localPw) return null;
-              return (
-                <Button
-                  type="button"
-                  onClick={() => {
-                    setPassword(localPw);
-                    setNotice?.('已自动填入内置后端管理员初始密码');
-                  }}
-                >
-                  一键填入本机初始密码
-                </Button>
-              );
-            })()}
-            {typeof window !== 'undefined' && window.DrawingStudioAndroid?.openServerSettings && (
-              <Button type="button" onClick={() => window.DrawingStudioAndroid.openServerSettings()}>
-                切换运行模式 / 服务器
-              </Button>
-            )}
-          </form>
-        </div>
+      {admin && settingsOpen && (
+        <SettingsPanel accessMode={session.mode === 'access'} settings={settings} theme={theme} setTheme={setTheme} onClose={() => setSettingsOpen(false)} refresh={refresh} setNotice={setNotice} initialError={errors.settings} />
       )}
     </div>
   );

@@ -780,9 +780,11 @@ class V111FixesTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(ws.receive_text(), 'hello')
 
                 api_client = TestClient(main.app)
-                with api_client.websocket_connect('/comfy/ws', headers={'Authorization': f'Bearer {api_key}'}) as ws:
-                    self.assertEqual(ws.receive_text(), 'hello')
-                self.assertEqual(len(ws_calls), 2)
+                with self.assertRaises(WebSocketDisconnect) as denied:
+                    with api_client.websocket_connect('/comfy/ws', headers={'Origin': 'http://testserver', 'Authorization': f'Bearer {api_key}'}):
+                        self.fail('API keys cannot manage ComfyUI')
+                self.assertEqual(denied.exception.code, 4403)
+                self.assertEqual(len(ws_calls), 1)
 
                 # 3) PATCH /api/settings writable field whitelist
                 r_patch = client.patch(
@@ -793,7 +795,6 @@ class V111FixesTests(unittest.IsolatedAsyncioTestCase):
                         'colab_credentials_file': '/etc/passwd',
                         'arbitrary_injected': True,
                     },
-                    headers={'Authorization': f'Bearer {api_key}'},
                 )
                 self.assertEqual(r_patch.status_code, 200)
                 saved = db.get('settings', 'main')
@@ -814,21 +815,21 @@ class V111FixesTests(unittest.IsolatedAsyncioTestCase):
                 # Active cookie jar received rotated token and stays authenticated
                 self.assertEqual(client.get('/api/settings').status_code, 200)
 
-                # Password reset via Bearer key clears ALL sessions completely
+                # A bearer key cannot reset a password, even when a session cookie is also present.
                 r_pw_bearer = client.patch(
                     '/api/settings',
                     json={'password': 'third-secret'},
                     headers={'Authorization': f'Bearer {api_key}'},
                 )
-                self.assertEqual(r_pw_bearer.status_code, 200)
-                self.assertEqual(auth_obj.sessions, {})
+                self.assertEqual(r_pw_bearer.status_code, 403)
+                self.assertTrue(auth_obj.has_session_token(client.cookies['drawing_session']))
 
                 # 5) /api/auth/login per-IP rate limit -> HTTP 429 after 10 failures
                 rl_client = TestClient(main.app)
                 for _ in range(LOGIN_RATE_LIMIT_MAX_FAILURES):
                     r_bad = rl_client.post('/api/auth/login', json={'password': 'wrong-password'})
                     self.assertEqual(r_bad.status_code, 401)
-                r_locked = rl_client.post('/api/auth/login', json={'password': 'third-secret'})
+                r_locked = rl_client.post('/api/auth/login', json={'password': 'new-secret'})
                 self.assertEqual(r_locked.status_code, 429)
 
             # 6) OAuth token_uri whitelist & ISO 8601 expires_at
