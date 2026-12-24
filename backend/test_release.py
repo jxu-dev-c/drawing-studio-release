@@ -184,6 +184,9 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(self.run_updater('current')['deployed']['number'], 5)
         self.assertEqual((self.active(), self.restarted), ('5', True))
         self.assertEqual((self.base / 'app/bin').resolve(), (self.base / 'bin').resolve())
+        # The service account must be able to read the links themselves on macOS.
+        for link in ('app', 'releases/5/bin'):
+            self.assertEqual((self.base / link).lstat().st_mode & 0o777, 0o755, link)
         self.assertFalse((self.base / 'data/.before-update').exists())
         self.publish(6, backend='5')
         self.assertEqual(self.run_updater('current')['deployed']['number'], 6)
