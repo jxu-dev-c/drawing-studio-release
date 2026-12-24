@@ -170,12 +170,14 @@ def upstream_headers_for(target_url, offset=0):
         hdrs['Range'] = f'bytes={offset}-'
     return hdrs
 
-def _iter_mv(mv, length):
-    pos = 0
-    while pos < length:
-        end = min(pos + slice_size, length)
-        yield bytes(mv[pos:end])
-        pos = end
+def transfer_error(exc):
+    # requests includes the full signed or resumable URL in HTTPError. Job
+    # errors are persisted and shown in the workbench, so omit request URLs.
+    if isinstance(exc, requests.RequestException):
+        if exc.response is not None:
+            return f'模型传输失败（HTTP {exc.response.status_code}）'
+        return f'模型传输连接失败（{type(exc).__name__}）'
+    return str(exc)
 
 def main():
     write_status(pid=os.getpid(), status='probing', downloaded_bytes=0, total_bytes=0, speed_bps=0)
@@ -279,7 +281,9 @@ def main():
                 pr = drive_req(
                     'PUT',
                     upload_url,
-                    data=_iter_mv(mv, length) if length else b'',
+                    # An unsized generator makes requests send Transfer-Encoding:
+                    # chunked alongside Content-Length. Drive rejects that with 400.
+                    data=mv[:length] if length else b'',
                     headers={'Content-Type': mime, 'Content-Range': cr, 'Content-Length': str(length)},
                 )
                 if pr.status_code in (200, 201):
@@ -386,7 +390,7 @@ def main():
             gpu_fp.close()
         if gpu_part and gpu_part.exists():
             gpu_part.unlink(missing_ok=True)
-        write_status(status='error', error=str(exc))
+        write_status(status='error', error=transfer_error(exc))
     finally:
         mv.release()
         del stage
@@ -400,7 +404,11 @@ def main():
                 pass
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as exc:
+        # A failed probe or upload session setup must also end the polling loop.
+        write_status(status='error', error=transfer_error(exc))
 '''
 
 
