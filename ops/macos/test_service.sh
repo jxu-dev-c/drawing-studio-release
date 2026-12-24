@@ -13,7 +13,9 @@ finish() {
 }
 trap finish EXIT
 
-commit() { git -c user.name=ci -c user.email=ci@example.org commit -qam "$1"; }
+git config user.name ci
+git config user.email ci@example.org
+commit() { git commit -qam "$1"; }
 build() { # NUMBER
   rm -rf "$temp/stage" "$temp/remote"
   DRAWING_BUILD_NUMBER="$1" bash ops/macos/stage.sh "$temp/stage" >/dev/null 2>&1
@@ -51,9 +53,9 @@ sudo launchctl bootout system/org.drawingstudio.updater
 for _ in {1..60}; do curl -fsS -o /dev/null http://127.0.0.1:8790/privacy 2>/dev/null && break; sleep 1; done
 expect 'installed service answers' "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8790/privacy)" 200
 expect 'API needs a login' "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: studio.example.org' http://127.0.0.1:8790/api/tasks)" 401
-sudo sqlite3 "$base/data/studio.sqlite3" "INSERT INTO records (kind, id, payload) VALUES ('settings', 'probe', '{}')" 2>/dev/null ||
-  sudo sqlite3 "$base/data/studio.sqlite3" "CREATE TABLE probe (id); INSERT INTO probe VALUES (1)"
-sudo chown _drawingstudio:_drawingstudio "$base"/data/studio.sqlite3*
+sudo sqlite3 "$base/data/studio.sqlite3" "INSERT INTO records (kind, id, payload) VALUES ('settings', 'probe', '{}')"
+# Only root can list the private directory, so root must expand the pattern.
+sudo /bin/bash -c "chown _drawingstudio:_drawingstudio $base/data/studio.sqlite3*"
 rows() { sudo sqlite3 "$base/data/studio.sqlite3" 'SELECT count(*) FROM records'; }
 before="$(rows)"
 
@@ -76,13 +78,13 @@ expect 'other changes do not restart' "$(state .state)/$(state .deployed.number)
 
 echo 'raise SystemExit("broken on purpose")' >>backend/main.py; commit 'Broken build'
 build 1003
-update 25
+update 40
 expect 'broken build rolls back' "$(state .state)/$(state .deployed.number)" failed/1002
 expect 'previous build is active' "$(sudo readlink "$base/app")" releases/1001
 expect 'service answers after rollback' "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8790/privacy)" 200
 expect 'data is unchanged' "$(rows)" "$before"
 
-git revert --no-edit HEAD >/dev/null 2>&1 || { git config user.name ci; git config user.email ci@example.org; git revert --no-edit HEAD >/dev/null; }
+git revert --no-edit HEAD >/dev/null
 echo '# fixed' >>backend/release.py; commit 'Fixed build'
 build 1004
 update
