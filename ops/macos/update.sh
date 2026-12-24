@@ -103,6 +103,8 @@ start() {
 
 activate() { # DIRECTORY NAME
   ln -sfn "releases/$1" "$base/app.next"
+  # macOS checks the mode of a link itself, and umask 077 would hide it from the service account.
+  chmod -h 755 "$base/app.next"
   mv -fh "$base/app.next" "$base/app"
 }
 
@@ -232,6 +234,7 @@ main() {
     if [[ -d "$base/bin" ]]; then ln -s ../../bin "$work/app/bin"; fi
     chown -Rh "root:$user" "$work/app"
     chmod -RP u+rwX,g+rX,g-w,o-rwx "$work/app"
+    find "$work/app" -type l -exec chmod -h 755 {} +
     rm -rf "${releases:?}/$latest"
     mv "$work/app" "$releases/$latest"
   fi

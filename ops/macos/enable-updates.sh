@@ -33,6 +33,9 @@ if [[ ! -L "$base/app" ]]; then
   if [[ -d "$base/bin" ]]; then ln -s ../../bin "$base/releases/installed/bin"; fi
   ln -s releases/installed "$base/app"
 fi
+# macOS checks the mode of a link itself, and umask 077 would hide these from the service account.
+chmod -h 755 "$base/app"
+find "$base/releases" -type l -exec chmod -h 755 {} +
 if [[ ! -s "$base/deploy/current" ]]; then
   # Code staged by hand counts as older than any build, so the first check installs the newest.
   echo '{"commit": "", "number": 0, "backend": ""}' >"$base/deploy/current"
