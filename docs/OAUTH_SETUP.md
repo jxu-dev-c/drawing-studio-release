@@ -1,5 +1,7 @@
 # GCP OAuth 手把手配置指南（从零到跑通）
 
+> 已通过 Cloudflare Access 部署时请使用 [家用 Mac 的 Web 应用与 HTTPS 回调配置](./HOME_MAC.md)。以下桌面客户端流程适用于本地开发。
+
 本指南帮助你在无需公网域名或第三方代理的前提下，使用自己的 Google Cloud（GCP）免费项目创建 OAuth 桌面应用凭证，并在 Drawing Studio 中独立绑定 **Google Colab 算力账号** 与 **Google Drive 模型/图库存储账号**。
 
 > **重要提示**：GCP 项目只需要创建**一次**（即使有多个 Colab 备用号与单独的 Drive 存储号，也全都可以共用同一个 `client_secret_*.json`）。

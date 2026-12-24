@@ -436,8 +436,10 @@ class OpenAiRoutesTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(r_unauth.status_code, 401)
 
                     headers = {'Authorization': f'Bearer {api_key}'}
+                    # Management uses a password session. Inference still accepts an API key.
+                    client.cookies.set('drawing_session', auth_obj.issue_session())
                     # Presets & offline 503
-                    r_pre = await client.get('/api/llm/presets', headers=headers)
+                    r_pre = await client.get('/api/llm/presets')
                     self.assertEqual(r_pre.status_code, 200)
                     self.assertEqual(r_pre.json()['default_config']['gpu'], 'L4')
 
@@ -446,7 +448,7 @@ class OpenAiRoutesTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(r_off.json()['error']['code'], 'llm_not_ready')
 
                     # Config update masks hf_token
-                    r_cfg = await client.patch('/api/llm/config', headers=headers, json={'hf_token': 'hf_secret_123', 'ctx_size': 16384})
+                    r_cfg = await client.patch('/api/llm/config', json={'hf_token': 'hf_secret_123', 'ctx_size': 16384})
                     self.assertEqual(r_cfg.status_code, 200)
                     self.assertTrue(r_cfg.json()['config']['has_hf_token'])
                     self.assertNotIn('hf_token', r_cfg.json()['config'])
@@ -454,7 +456,7 @@ class OpenAiRoutesTests(unittest.IsolatedAsyncioTestCase):
                     # Mark ready and test account deletion guard + models + non-stream + stream
                     llm_rt.handle = {'state': 'ready', 'endpoint': 'ep-llm', 'colab_account': 'account4', 'model_alias': 'qwen3.8-27b-uncensored'}
                     llm_rt._status_checked = 1e12
-                    r_del = await client.delete('/api/oauth/colab/accounts/account4', headers=headers)
+                    r_del = await client.delete('/api/oauth/colab/accounts/account4')
                     self.assertEqual(r_del.status_code, 409)
 
                     r_mod = await client.get('/v1/models', headers=headers)
@@ -471,7 +473,7 @@ class OpenAiRoutesTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('hello ', r_stream.text)
                     self.assertIn('[DONE]', r_stream.text)
 
-                    r_cu = await client.get('/api/cu/summary', headers=headers)
+                    r_cu = await client.get('/api/cu/summary')
                     self.assertEqual(r_cu.status_code, 200)
                     self.assertIn('image', r_cu.json()['scopes'])
                     self.assertIn('llm', r_cu.json()['scopes'])

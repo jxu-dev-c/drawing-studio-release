@@ -229,7 +229,7 @@ function OAuthAccountCard({
   onReload,
   setNotice,
 }) {
-  const [mode, setMode] = useState('manual');
+  const [mode, setMode] = useState(() => location.protocol === 'https:' ? 'web_callback' : 'manual');
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
   const [redirectUri, setRedirectUri] = useState('');

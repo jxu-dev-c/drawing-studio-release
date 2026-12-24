@@ -436,7 +436,7 @@ class TestIssue3And4And5Async(unittest.IsolatedAsyncioTestCase):
             with patch.object(main, "db", db), \
                  patch.object(main, "runtime", FakeRuntime("off", "")), \
                  patch.object(main, "drive", FakeDrive()), \
-                 patch.object(main.auth, "check", return_value="test"):
+                 patch.object(main.auth, "check", return_value="session"):
                 main.sync_locks.clear()
                 # Endpoint change via emit resets active & syncing models to drive
                 main.emit("runtime", {"state": "ready", "endpoint": "ep-2"})

@@ -117,6 +117,7 @@ def _gallery_index_row(record):
     summary = gallery_summary(record)
     return (
         record['id'],
+        record.get('owner_id') or '',
         created_at,
         updated_at,
         project,
@@ -139,7 +140,7 @@ def _escape_like(value):
 
 
 _TASK_CARD_KEYS = (
-    'id', 'status', 'stage', 'progress', 'media_kind', 'error', 'error_details',
+    'id', 'owner_id', 'status', 'stage', 'progress', 'media_kind', 'error', 'error_details',
     'retryable', 'cancel_requested', 'cancel_error', 'worker_port', 'prompt_id',
     'instance_id', 'gpu', 'actual_gpu', 'current_node', 'node_type', 'node_label',
     'execution_phase', 'sampling_step', 'total_steps', 'model_id', 'model_name',
@@ -287,6 +288,7 @@ def _tasks_index_row(record):
     summary = task_summary(record)
     return (
         record['id'],
+        record.get('owner_id') or '',
         status,
         stage,
         media_kind,
@@ -317,7 +319,7 @@ class Database:
     def _init_gallery_index(self, c):
         cols = {r['name'] for r in c.execute('PRAGMA table_info(gallery_index)')}
         expected = {
-            'id', 'created_at', 'updated_at', 'project', 'media_type', 'favorite',
+            'id', 'owner_id', 'created_at', 'updated_at', 'project', 'media_type', 'favorite',
             'archive_status', 'drive_file_id', 'parent_id', 'date_prefix',
             'tags_json', 'model_refs_json', 'lora_refs_json', 'search_text', 'summary_json',
         }
@@ -326,6 +328,7 @@ class Database:
         c.execute('''
             CREATE TABLE IF NOT EXISTS gallery_index (
                 id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL DEFAULT '',
                 project TEXT NOT NULL DEFAULT '',
@@ -342,6 +345,7 @@ class Database:
                 summary_json TEXT NOT NULL
             )
         ''')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_gallery_owner ON gallery_index(owner_id, created_at)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_gallery_project_created ON gallery_index(project, created_at)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_gallery_created ON gallery_index(created_at)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_gallery_drive_id ON gallery_index(drive_file_id)')
@@ -353,7 +357,7 @@ class Database:
         ).fetchone()[0]
         if total_records != total_indexed or missing > 0:
             c.execute("DELETE FROM gallery_index WHERE id NOT IN (SELECT id FROM records WHERE kind='gallery')")
-            rows = c.execute("SELECT payload FROM records WHERE kind='gallery'").fetchall()
+            rows = c.execute("SELECT payload FROM records WHERE kind='gallery'")
             for row in rows:
                 rec = json.loads(row['payload'])
                 self._upsert_gallery_index(c, rec)
@@ -363,11 +367,12 @@ class Database:
         c.execute(
             '''
             INSERT INTO gallery_index(
-                id, created_at, updated_at, project, media_type, favorite,
+                id, owner_id, created_at, updated_at, project, media_type, favorite,
                 archive_status, drive_file_id, parent_id, date_prefix,
                 tags_json, model_refs_json, lora_refs_json, search_text, summary_json
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
+                owner_id=excluded.owner_id,
                 created_at=excluded.created_at,
                 updated_at=excluded.updated_at,
                 project=excluded.project,
@@ -389,7 +394,7 @@ class Database:
     def _init_tasks_index(self, c):
         cols = {r['name'] for r in c.execute('PRAGMA table_info(tasks_index)')}
         expected = {
-            'id', 'status', 'stage', 'media_kind', 'task_kind', 'model_id',
+            'id', 'owner_id', 'status', 'stage', 'media_kind', 'task_kind', 'model_id',
             'created_at', 'finished_at', 'sort_ts', 'date_prefix', 'is_active',
             'cu_cost', 'result_ids_json', 'summary_json',
         }
@@ -398,6 +403,7 @@ class Database:
         c.execute('''
             CREATE TABLE IF NOT EXISTS tasks_index (
                 id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT '',
                 stage TEXT NOT NULL DEFAULT '',
                 media_kind TEXT NOT NULL DEFAULT 'image',
@@ -413,6 +419,7 @@ class Database:
                 summary_json TEXT NOT NULL
             )
         ''')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks_index(owner_id, sort_ts)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_tasks_active_sort ON tasks_index(is_active, sort_ts)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_tasks_status_sort ON tasks_index(status, sort_ts)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_tasks_sort ON tasks_index(sort_ts)')
@@ -423,7 +430,7 @@ class Database:
         ).fetchone()[0]
         if total_records != total_indexed or missing > 0:
             c.execute("DELETE FROM tasks_index WHERE id NOT IN (SELECT id FROM records WHERE kind='tasks')")
-            rows = c.execute("SELECT payload FROM records WHERE kind='tasks'").fetchall()
+            rows = c.execute("SELECT payload FROM records WHERE kind='tasks'")
             for row in rows:
                 rec = json.loads(row['payload'])
                 self._upsert_tasks_index(c, rec)
@@ -433,11 +440,12 @@ class Database:
         c.execute(
             '''
             INSERT INTO tasks_index(
-                id, status, stage, media_kind, task_kind, model_id,
+                id, owner_id, status, stage, media_kind, task_kind, model_id,
                 created_at, finished_at, sort_ts, date_prefix, is_active,
                 cu_cost, result_ids_json, summary_json
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
+                owner_id=excluded.owner_id,
                 status=excluded.status,
                 stage=excluded.stage,
                 media_kind=excluded.media_kind,
@@ -521,9 +529,13 @@ class Database:
         page=None,
         limit=None,
         include_workflow=False,
+        owner_id=None,
     ):
         where = ['1=1']
         params = []
+        if owner_id is not None:
+            where.append('owner_id = ?')
+            params.append(owner_id)
         if project == '__none__':
             where.append("project = ''")
         elif project:
@@ -613,10 +625,11 @@ class Database:
 
             return {'items': summaries, 'total': total}
 
-    def gallery_project_stats(self):
+    def gallery_project_stats(self, *, owner_id=None):
         with self.lock, self.connect() as c:
             rows = c.execute(
-                'SELECT project, COUNT(*) AS cnt, MAX(created_at) AS latest_at FROM gallery_index GROUP BY project'
+                '''SELECT project, COUNT(*) AS cnt, MAX(created_at) AS latest_at FROM gallery_index
+                   WHERE (? IS NULL OR owner_id = ?) GROUP BY project''', (owner_id, owner_id)
             ).fetchall()
             total = 0
             unassigned_count = 0
@@ -631,7 +644,8 @@ class Database:
                     by_project[proj] = {'name': proj, 'count': cnt, 'latest_at': r['latest_at'] or '', 'cover_thumbnail_url': None}
             if by_project:
                 cover_rows = c.execute(
-                    "SELECT project, id FROM gallery_index WHERE project != '' ORDER BY created_at DESC, id DESC"
+                    "SELECT project, id FROM gallery_index WHERE project != '' AND (? IS NULL OR owner_id = ?) ORDER BY created_at DESC, id DESC",
+                    (owner_id, owner_id)
                 ).fetchall()
                 for r in cover_rows:
                     entry = by_project.get(r['project'])
@@ -639,7 +653,7 @@ class Database:
                         entry['cover_thumbnail_url'] = '/api/gallery/' + r['id'] + '/thumbnail'
             return {'total': total, 'unassigned_count': unassigned_count, 'by_project': by_project}
 
-    def gallery_related(self, image_id, parent_id=None):
+    def gallery_related(self, image_id, parent_id=None, *, owner_id=None):
         with self.lock, self.connect() as c:
             if parent_id is None:
                 row = c.execute('SELECT parent_id FROM gallery_index WHERE id=?', (str(image_id),)).fetchone()
@@ -649,18 +663,26 @@ class Database:
                 rows = c.execute(
                     '''
                     SELECT summary_json FROM gallery_index
-                    WHERE id != ? AND (parent_id = ? OR id = ? OR parent_id = ?)
+                    WHERE id != ? AND (parent_id = ? OR id = ? OR parent_id = ?) AND (? IS NULL OR owner_id = ?)
                     ORDER BY created_at DESC, id DESC
                     LIMIT 24
                     ''',
-                    (str(image_id), str(image_id), parent_id, parent_id),
+                    (str(image_id), str(image_id), parent_id, parent_id, owner_id, owner_id),
                 ).fetchall()
             else:
                 rows = c.execute(
-                    'SELECT summary_json FROM gallery_index WHERE id != ? AND parent_id = ? ORDER BY created_at DESC, id DESC LIMIT 24',
-                    (str(image_id), str(image_id)),
+                    'SELECT summary_json FROM gallery_index WHERE id != ? AND parent_id = ? AND (? IS NULL OR owner_id = ?) ORDER BY created_at DESC, id DESC LIMIT 24',
+                    (str(image_id), str(image_id), owner_id, owner_id),
                 ).fetchall()
             return [_with_preview_url(json.loads(r['summary_json'])) for r in rows]
+
+    def active_tasks(self):
+        """Restart and cleanup need full graphs only for live tasks."""
+        with self.lock, self.connect() as c:
+            return [json.loads(row['payload']) for row in c.execute(
+                "SELECT payload FROM records JOIN tasks_index USING(id) "
+                "WHERE kind='tasks' AND status IN ('queued', 'running')"
+            )]
 
     def active_task_count(self):
         with self.lock, self.connect() as c:
@@ -677,20 +699,20 @@ class Database:
         limit=None,
         paginated=False,
         include_active=False,
+        owner_id=None,
     ):
         use_pagination = paginated or page is not None or limit is not None
         page_num = max(1, int(page or 1)) if use_pagination else None
         page_size = max(1, min(200, int(limit or 20))) if use_pagination else None
 
         with self.lock, self.connect() as c:
-            live_gallery_ids = {r['id'] for r in c.execute("SELECT id FROM records WHERE kind='gallery'")}
+            scope = ' WHERE owner_id = ?' if owner_id is not None else ''
+            args = (owner_id,) if owner_id is not None else ()
+            live_gallery_ids = {r['id'] for r in c.execute('SELECT id FROM gallery_index' + scope, args)}
             meta_rows = c.execute(
-                '''
-                SELECT id, status, stage, task_kind, model_id, date_prefix, is_active, cu_cost, result_ids_json
-                FROM tasks_index
-                ORDER BY is_active DESC, sort_ts DESC, id DESC
-                '''
-            ).fetchall()
+                'SELECT id, status, stage, task_kind, model_id, date_prefix, is_active, cu_cost, result_ids_json '
+                'FROM tasks_index' + scope + ' ORDER BY is_active DESC, sort_ts DESC, id DESC', args,
+            )
 
             active_count = 0
             completed_count = 0

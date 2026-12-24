@@ -73,6 +73,7 @@ function dlStatusLabel(status) {
 }
 
 export default function Models({
+  admin,
   models,
   modelDownloads = [],
   settings,
@@ -102,12 +103,13 @@ export default function Models({
   const [downloadModalOpts, setDownloadModalOpts] = useState(null);
 
   useEffect(() => {
+    if (!admin) return;
     const onOpenDl = e => {
       setDownloadModalOpts(e?.detail || { tab: 'catalog' });
     };
     window.addEventListener('studio:open-model-download', onOpenDl);
     return () => window.removeEventListener('studio:open-model-download', onOpenDl);
-  }, []);
+  }, [admin]);
 
   const setIdPending = (id, on) => {
     setPendingIds(prev => {
@@ -261,7 +263,7 @@ export default function Models({
           </select>
         </div>
 
-        <div className="row wrap" style={{ gap: '8px' }}>
+        {admin && <div className="row wrap" style={{ gap: '8px' }}>
           <a
             href={settings.drive_folder_url || undefined}
             target="_blank"
@@ -285,10 +287,10 @@ export default function Models({
             <Download size={15} />
             下载模型到 Drive
           </Button>
-        </div>
+        </div>}
       </div>
 
-      {pendingAutoGen && (
+      {admin && pendingAutoGen && (
         <div className="autogen-banner row between wrap" role="status" style={{ gap: '8px' }}>
           <span className="small">
             <strong>同步完成后将自动生成：</strong>
@@ -305,7 +307,7 @@ export default function Models({
       )}
 
       {/* Drive Download Queue Panel */}
-      {sortedDownloads.length > 0 && (
+      {admin && sortedDownloads.length > 0 && (
         <section className="download-queue-panel">
           <div className="row between wrap" style={{ gap: '8px', marginBottom: '8px' }}>
             <div className="row wrap" style={{ gap: '6px', alignItems: 'center' }}>
@@ -379,7 +381,7 @@ export default function Models({
       )}
 
       {/* Active concurrent sync queue panel (collapsible + scrollable) */}
-      {syncingModels.length > 0 && (() => {
+      {admin && syncingModels.length > 0 && (() => {
         const activeDownloads = syncingModels.filter(m => ['downloading', 'verifying', 'syncing'].includes(taskStage(m)));
         const queuedCount = syncingModels.length - activeDownloads.length;
         const autoExpand = syncingModels.length <= 3;
@@ -446,7 +448,7 @@ export default function Models({
       })()}
 
       {/* Batch selection bar */}
-      {batchMode && (
+      {admin && batchMode && (
         <div className="batch-panel row between wrap" style={{ gap: '10px' }}>
           <strong>已选中 {selectedIds.length} 个模型</strong>
           <div className="row wrap" style={{ gap: '8px' }}>
@@ -466,7 +468,7 @@ export default function Models({
         </div>
       )}
 
-      {!settings.drive_folder_url && <small className="muted">提示：可在右上角设置连接 Google Drive，或直接点击上方「下载模型到 Drive」一键拉取官方模型。</small>}
+      {admin && !settings.drive_folder_url && <small className="muted">提示：可在右上角设置连接 Google Drive，或直接点击上方「下载模型到 Drive」一键拉取官方模型。</small>}
       <ErrorBox error={error} retry={() => refresh(['models'])} />
       <ErrorBox error={actionError} />
 
@@ -483,7 +485,7 @@ export default function Models({
 
             return (
               <article className="model-row" key={m.id}>
-                {batchMode && !isLlm && (
+                {admin && batchMode && !isLlm && (
                   <input
                     type="checkbox"
                     aria-label={`选择 ${m.name}`}
@@ -507,7 +509,9 @@ export default function Models({
                     {words(m.tags).map(t => <span key={t}>{t}</span>)}
                   </div>
                   <div className="model-actions">
-                    {isLlm ? (
+                    {!admin ? (
+                      selectable && <Button onClick={() => onUse(m)}>立即使用</Button>
+                    ) : isLlm ? (
                       <Button onClick={() => navigate?.('llm')}>
                         <Sparkles size={14} />
                         前往大模型页加载
@@ -528,7 +532,7 @@ export default function Models({
                         )}
                       </>
                     )}
-                    <details className="more-menu">
+                    {admin && <details className="more-menu">
                       <summary aria-label="模型更多操作">···</summary>
                       <div>
                         <IconButton
@@ -560,18 +564,19 @@ export default function Models({
                           }}
                         />
                       </div>
-                    </details>
+                    </details>}
                   </div>
                 </div>
               </article>
             );
           })
         ) : (
-          <Empty>{q || tag || favorite || status ? '没有符合筛选条件的模型。' : '还没有此类模型，点击上方「下载模型到 Drive」一键拉取。'}</Empty>
+          <Empty>{q || tag || favorite || status ? '没有符合筛选条件的模型。' : admin ? '还没有此类模型，点击上方「下载模型到 Drive」一键拉取。' : '还没有可用的模型。请联系管理员。'}</Empty>
         )}
       </section>
 
       <Fold title="自定义与内置工作流列表">
+        {admin && <>
         <p className="muted">导入原生 ComfyUI JSON，并提供字段映射。复杂节点可在 ComfyUI 中编辑。</p>
         <div className="row wrap" style={{ gap: '8px' }}>
           <Button onClick={() => setWorkflowOpen(true)}>
@@ -583,6 +588,7 @@ export default function Models({
             {syncingWorkflows ? '同步中…' : '同步官方预设'}
           </Button>
         </div>
+        </>}
         <div className="workflow-list">
           {workflows.map(w => (
             <div className="row between" key={w.id}>
@@ -590,7 +596,7 @@ export default function Models({
                 <strong>{w.name}</strong>
                 <small>{w.builtin ? '内置' : '自定义'} · v{w.version || 1}{w.dependency ? ` · ${w.dependency}` : ''}</small>
               </span>
-              <Button
+              {admin && <Button
                 onClick={async () => {
                   try {
                     const detail = await api(`/api/workflows/${enc(w.id)}`);
@@ -601,13 +607,13 @@ export default function Models({
                 }}
               >
                 查看 / 编辑
-              </Button>
+              </Button>}
             </div>
           ))}
         </div>
       </Fold>
 
-      {downloadModalOpts && (
+      {admin && downloadModalOpts && (
         <ModelDownloadModal
           initialOpts={downloadModalOpts}
           workflows={workflows}
@@ -619,7 +625,7 @@ export default function Models({
         />
       )}
 
-      {edit && (
+      {admin && edit && (
         <ModelEditor
           model={edit}
           onClose={() => setEdit(null)}
@@ -630,7 +636,7 @@ export default function Models({
           }}
         />
       )}
-      {workflowOpen && (
+      {admin && workflowOpen && (
         <WorkflowEditor
           record={typeof workflowOpen === 'object' ? workflowOpen : null}
           onClose={() => setWorkflowOpen(false)}

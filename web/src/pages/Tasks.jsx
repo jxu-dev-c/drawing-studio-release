@@ -13,7 +13,7 @@ import {
 import { buildPageNumbers } from '../galleryPagination';
 import MediaPreview, { isVideo } from '../components/MediaPreview';
 
-export default function Tasks({ tasks, models, workflows = [], runtime, refresh, reuse, submit, error, active = true }) {
+export default function Tasks({ admin, tasks, models, workflows = [], runtime, refresh, reuse, submit, error, active = true }) {
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
@@ -236,7 +236,7 @@ export default function Tasks({ tasks, models, workflows = [], runtime, refresh,
       ? firstResult?.thumbnail_url || firstResult?.url || `/api/gallery/${enc(firstId)}/thumbnail`
       : null;
     const isVidResult = isVideoTask(t);
-    const gpuName = t.actual_gpu || t.gpu || t.params?.gpu || (running ? runtime?.actual_gpu || runtime?.gpu : null);
+    const gpuName = admin && (t.actual_gpu || t.gpu || t.params?.gpu || (running ? runtime?.actual_gpu || runtime?.gpu : null));
     const cost = taskCostDisplay(t, runtime);
     const liveElapsed = elapsedSeconds(t, running ? nowMs : null);
     const hasSplit = t.sync_seconds != null || t.gen_seconds != null;
@@ -421,8 +421,7 @@ export default function Tasks({ tasks, models, workflows = [], runtime, refresh,
           <ErrorBox error={task.error} />
           <ErrorBox error={actionError} />
 
-          {/* 4-card KPI strip */}
-          <div className="kpi-grid">
+          <div className={admin ? 'kpi-grid' : 'kpi-grid member-detail'}>
             <div className="kpi-card">
               <small>总耗时</small>
               <strong>{liveTotal != null ? formatDuration(liveTotal) : '—'}</strong>
@@ -434,6 +433,7 @@ export default function Tasks({ tasks, models, workflows = [], runtime, refresh,
                   : '同步 + 推理'}
               </span>
             </div>
+            {admin && <>
             <div className="kpi-card">
               <small>任务消耗额度</small>
               <strong>{cost.label}</strong>
@@ -444,6 +444,7 @@ export default function Tasks({ tasks, models, workflows = [], runtime, refresh,
               <strong className="truncate">{task.actual_gpu || task.gpu || (running ? runtime?.actual_gpu || runtime?.gpu : '未记录') || '未记录'}</strong>
               <span>{task.cu_balance_end != null ? `任务后余额 ${formatCu(task.cu_balance_end)}` : task.id.slice(0, 12)}</span>
             </div>
+            </>}
             <div className="kpi-card">
               <small>输出规格</small>
               <strong>{task.results?.[0]?.width ? `${task.results[0].width}×${task.results[0].height}` : `${task.params?.width || task.params?.resolution || '—'}`}</strong>
@@ -541,11 +542,15 @@ export default function Tasks({ tasks, models, workflows = [], runtime, refresh,
           <strong>{stats?.failed ?? 0}</strong>
           <span>{stats?.failed ? '支持一键重试' : '无异常失败'}</span>
         </div>
-        <div className="kpi-card">
+        {admin ? <div className="kpi-card">
           <small>记录消耗 CU</small>
           <strong>{stats?.has_cu ? formatCu(stats.total_cu) : '—'}</strong>
           <span>{runtime?.quota?.balance != null ? `账户余额 ${formatCu(runtime.quota.balance)}` : '开机后采集额度'}</span>
-        </div>
+        </div> : <div className="kpi-card">
+          <small>我的任务</small>
+          <strong>{total}</strong>
+          <span>符合当前筛选条件</span>
+        </div>}
       </div>
 
       {/* Filters toolbar */}

@@ -15,6 +15,8 @@
 
 [Architecture & Philosophy](#design-philosophy) · [6 Workbenches](#6-workbenches) · [UI Gallery](#ui-gallery) · [Quick Start](#quick-start) · [GPU Benchmarks](#gpu-performance--cu-reference) · [API & CLI](#api--cli-examples)
 
+[Cloudflare and home Mac deployment and recovery (Chinese)](./docs/HOME_MAC.md)
+
 <br />
 
 <a href="https://tizenrya.github.io/drawing-studio-release/">
@@ -144,7 +146,9 @@ chmod 700 config/private
 docker compose up -d --build
 ```
 
-An initial random admin password is written to `data/admin-password` (`0600`) unless `DRAWING_PASSWORD` is provided. When placing behind a reverse proxy (Caddy/Nginx), ensure WebSockets pass through and SSE response buffering is disabled:
+The Access deployment uses verified email identities. Only explicitly listed administrators can manage the workbench. Members see their own tasks and gallery entries. Local API keys also have member permissions.
+
+In local password mode, an initial random admin password is written to `data/admin-password` (`0600`) unless `DRAWING_PASSWORD` is provided. When placing behind a reverse proxy (Caddy/Nginx), ensure WebSockets pass through and SSE response buffering is disabled:
 
 ```caddyfile
 drawing.example.com {

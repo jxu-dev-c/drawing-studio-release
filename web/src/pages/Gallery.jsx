@@ -4,7 +4,7 @@ import {
   RefreshCw, ArrowUpRight, SlidersHorizontal, Film, Folder, FolderPlus, Pencil,
   ChevronLeft, ChevronRight, ChevronDown, ChevronUp, CloudDownload,
 } from 'lucide-react';
-import { api, post, patch, remove, enc, download, saveBlobDownload } from '../api';
+import { api, studioFetch, post, patch, remove, enc, download, saveBlobDownload } from '../api';
 import { Button, IconButton, Field, Empty, ErrorBox, Modal, words, Fold } from '../ui';
 import { UpscaleModal, VideoSeedVR2Modal, baseUpscale } from '../components/Pickers';
 import MediaPreview, { isVideo } from '../components/MediaPreview';
@@ -25,6 +25,7 @@ const readStoredLimit = () => {
 };
 
 export default function Gallery({
+  admin,
   runtime,
   models,
   workflows,
@@ -375,7 +376,7 @@ export default function Gallery({
             </button>
           ))}
         </div>
-        <div className="row wrap" style={{ gap: '6px' }}>
+        {admin && <div className="row wrap" style={{ gap: '6px' }}>
           <Button className="mini-btn" onClick={() => setProjectModal({ mode: 'create', name: '' })}>
             <FolderPlus size={14} />
             新建项目
@@ -396,7 +397,7 @@ export default function Gallery({
               </Button>
             </>
           )}
-        </div>
+        </div>}
       </div>
 
       <div className="toolbar">
@@ -434,7 +435,7 @@ export default function Gallery({
           )}
         </div>
         <div className="row">
-          <Button onClick={() => setImporting(true)}><Upload size={15} />导入</Button>
+          {admin && <Button onClick={() => setImporting(true)}><Upload size={15} />导入</Button>}
           <Button onClick={() => { setSelecting(!selecting); setSelected([]); }}>{selecting ? '完成' : '多选'}</Button>
         </div>
       </div>
@@ -490,7 +491,7 @@ export default function Gallery({
                 }
                 setBusy(true);
                 try {
-                  const response = await fetch('/api/gallery/batch', {
+                  const response = await studioFetch('/api/gallery/batch', {
                     method: 'POST',
                     credentials: 'include',
                     headers: { 'Content-Type': 'application/json' },
@@ -535,13 +536,13 @@ export default function Gallery({
               </Button>
             </div>
           )}
-          <div className="input-action">
+          {admin && <div className="input-action">
             <select aria-label="批量目标项目" value={batchProject} onChange={e => setBatchProject(e.target.value)}>
               <option value="">移入未分类</option>
               {projectList.map(proj => <option key={proj.name} value={proj.name}>{proj.name}</option>)}
             </select>
             <Button disabled={!selected.length || busy} onClick={() => batch('project', batchProject)}>移动到项目</Button>
-          </div>
+          </div>}
           <div className="input-action">
             <input placeholder="标签，逗号分隔" aria-label="批量标签" value={batchTags} onChange={e => setBatchTags(e.target.value)} />
             <Button disabled={!selected.length || busy} onClick={() => batch('tag', words(batchTags))}>设置标签</Button>
@@ -553,7 +554,7 @@ export default function Gallery({
       {loading && <p className="muted small">正在读取图库…</p>}
 
       {!items.length && !loading && !error ? (
-        <Empty>还没有作品。生成、导入或点击「同步 Drive」的作品会显示在这里。</Empty>
+        <Empty>{admin ? '还没有作品。生成、导入或点击「同步 Drive」的作品会显示在这里。' : '还没有作品。你生成的图片和视频会显示在这里。'}</Empty>
       ) : (
         <div className="gallery-grid">
           {items.map(i => (
@@ -644,6 +645,7 @@ export default function Gallery({
 
       {detail && (
         <ImageDetail
+          admin={admin}
           image={detail}
           items={items}
           projects={projectList}
@@ -697,6 +699,7 @@ export default function Gallery({
 }
 
 function ImageDetail({
+  admin,
   image: i,
   items,
   projects,
@@ -773,7 +776,7 @@ function ImageDetail({
         </div>
       </div>
       <ErrorBox error={error} />
-      {i.archive_status === 'retry' && (
+      {admin && i.archive_status === 'retry' && (
         <div className="error">
           <span>Drive 归档失败：{i.archive_error || '尚未完成归档'}</span>
           <Button onClick={() => act(async () => { await post(`/api/gallery/${enc(i.id)}/archive`); await open(i.id); })}>重试归档</Button>
@@ -832,9 +835,9 @@ function ImageDetail({
 
       <Fold title="完整参数 JSON"><pre className="json-preview">{JSON.stringify(p, null, 2)}</pre></Fold>
 
-      <Fold title="项目与标签">
+      <Fold title={admin ? "项目与标签" : "标签"}>
         <div className="grid-two">
-          <Field label="归属项目">
+          {admin && <Field label="归属项目">
             <select value={itemProject} onChange={e => setItemProject(e.target.value)}>
               <option value="">未分类</option>
               {projects.map(proj => <option key={proj.name} value={proj.name}>{proj.name}</option>)}
@@ -842,10 +845,10 @@ function ImageDetail({
                 <option value={itemProject}>{itemProject}</option>
               )}
             </select>
-          </Field>
+          </Field>}
           <Field label="标签（逗号分隔）"><input value={tags} onChange={e => setTags(e.target.value)} /></Field>
         </div>
-        <Button disabled={busy} onClick={() => act(async () => { await update(i.id, { project: itemProject, tags: words(tags) }); setNotice('作品信息已保存（Drive 文件夹已同步）'); })}>保存信息</Button>
+        <Button disabled={busy} onClick={() => act(async () => { await update(i.id, { ...(admin ? { project: itemProject } : {}), tags: words(tags) }); setNotice('作品信息已保存'); })}>保存信息</Button>
       </Fold>
 
       <Fold title={video ? '相关作品 / 源素材对比' : '相关图片 / 原图对比'}>

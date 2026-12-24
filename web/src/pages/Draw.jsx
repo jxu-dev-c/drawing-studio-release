@@ -63,7 +63,7 @@ import { setLoraStrength, removeLora } from '../loraSelection';
 
 export { defaultParams };
 
-export default function Draw({ params: p, setParams, models, presets, workflows, tasks, runtime, galleryProjects, refreshProjects, submit, refresh, errors, setNotice, navigate, openModelDownloader, pendingAutoGen, setPendingAutoGen, cancelPendingAutoGen }) {
+export default function Draw({ admin, keepDrafts, params: p, setParams, models, presets, workflows, tasks, runtime, galleryProjects, refreshProjects, submit, refresh, errors, setNotice, navigate, openModelDownloader, pendingAutoGen, setPendingAutoGen, cancelPendingAutoGen }) {
   const [loraOpen, setLoraOpen] = useState(false);
   const [workflowPickerOpen, setWorkflowPickerOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -77,6 +77,7 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
   const [uploading, setUploading] = useState('');
   const [tab, setTab] = useState('prompt');
   const [history, setHistory] = useState(() => {
+    if (!keepDrafts) return [];
     try { return JSON.parse(localStorage.getItem('studio-prompts')) || []; } catch { return []; }
   });
   const [showHistory, setShowHistory] = useState(false);
@@ -332,7 +333,7 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
       if (submissionPayload.prompt) {
         const next = [submissionPayload.prompt, ...history.filter(h => h !== submissionPayload.prompt)].slice(0, 30);
         setHistory(next);
-        localStorage.setItem('studio-prompts', JSON.stringify(next));
+        if (keepDrafts) localStorage.setItem('studio-prompts', JSON.stringify(next));
       }
     } catch (e) {
       setError(e.message);
@@ -345,7 +346,7 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
     if (uploadLock.current || uploading || busy) return;
     const submissionPayload = { ...p, loras: p.loras.map(l => ({ ...l })), upscale: { ...p.upscale } };
     const depCheck = collectMissingWorkflowModels(selectedWorkflow, submissionPayload, models);
-    if (runtime?.state === 'ready' && (depCheck.missingSynced.length > 0 || depCheck.unindexed.length > 0)) {
+    if (admin && runtime?.state === 'ready' && (depCheck.missingSynced.length > 0 || depCheck.unindexed.length > 0)) {
       setPreSyncModal({
         ...depCheck,
         payload: submissionPayload,
@@ -621,7 +622,7 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
         </button>
       </div>
 
-      {pendingAutoGen && (
+      {admin && pendingAutoGen && (
         <div className="autogen-banner row between wrap" role="status" style={{ gap: '8px', marginBottom: '12px' }}>
           <span className="small">
             <strong>等待前置模型同步完成后自动生成：</strong>
@@ -808,14 +809,14 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
                     <option value={p.project}>{p.project}</option>
                   )}
                 </select>
-                <IconButton
+                {admin && <IconButton
                   icon={Plus}
                   label="新建项目"
                   onClick={() => { setNewProjectOpen(v => !v); setNewProjectName(''); }}
-                />
+                />}
               </div>
             </div>
-            {newProjectOpen && (
+            {admin && newProjectOpen && (
               <div className="input-action" style={{ marginTop: '8px' }}>
                 <input
                   placeholder="新项目名（自动建 Drive 文件夹）"
@@ -872,7 +873,10 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
                       ))}
                     </div>
                   )}
-                  {unindexedBuiltinModels.length > 0 && (
+                  {!admin && unindexedBuiltinModels.length > 0 && (
+                    <p className="muted small">需要补充模型。请联系管理员，或选择已就绪的工作流。</p>
+                  )}
+                  {admin && unindexedBuiltinModels.length > 0 && (
                     <div className="res-vram-warn" role="status">
                       <div>
                         有 {unindexedBuiltinModels.length} 个模型尚未在 Google Drive 索引中（{unindexedBuiltinModels.map(r => r.filename).join('、')}）；若尚未上传至 Drive，可直接点击下方按钮从官方仓库流式下载入库。
@@ -893,7 +897,7 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
                       </div>
                     </div>
                   )}
-                  {currentDepCheck.missingSynced.length > 0 && runtime?.state === 'ready' && (
+                  {admin && currentDepCheck.missingSynced.length > 0 && runtime?.state === 'ready' && (
                     <div className="row wrap" style={{ gap: '8px', alignItems: 'center' }}>
                       <Button
                         className="mini-btn"
@@ -1529,7 +1533,7 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
             </Fold>
           )}
 
-          <Fold title="参数与 LoRA 组合预设">
+          {admin && <Fold title="参数与 LoRA 组合预设">
             <ErrorBox error={errors.presets} />
             <Field label="载入预设">
               <select
@@ -1564,7 +1568,7 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
               <Save size={16} />
               保存当前参数
             </Button>
-          </Fold>
+          </Fold>}
 
           <Fold title="最近任务 · 最多 3 条" memory="draw-recent">
             <ErrorBox error={errors.tasks} />
@@ -1617,13 +1621,16 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
             <TaskProgress task={activeTasks[0]} />
           </button>
         )}
-        {runtime?.state !== 'ready' && (
+        {!admin && runtime?.state !== 'ready' && (
+          <span className="gpu-warn-pill"><Cpu size={14} />GPU 未就绪，请联系管理员</span>
+        )}
+        {admin && runtime?.state !== 'ready' && (
           <button type="button" className="gpu-warn-pill" onClick={() => navigate('machine')}>
             <Cpu size={14} />
             <span>GPU {stateNames[runtime?.state] || '未就绪'} · 点此开机</span>
           </button>
         )}
-        <Button primary onClick={generate} disabled={busy || !!uploading}>
+        <Button primary onClick={generate} disabled={busy || !!uploading || (!admin && runtime?.state !== 'ready')}>
           <Play size={18} />
           {generateLabel}
         </Button>

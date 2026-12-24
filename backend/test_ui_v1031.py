@@ -279,7 +279,7 @@ class ConcurrentModelSyncApiTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(main, "runtime", FakeRuntime()), \
                  patch.object(main, "comfy", FakeComfy()), \
                  patch.object(main, "drive", object()), \
-                 patch.object(main.auth, "check", return_value="test"):
+                 patch.object(main.auth, "check", return_value="session"):
                 main.sync_locks.clear()
                 main.sync_tasks.clear()
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:

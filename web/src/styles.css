@@ -574,6 +574,7 @@ progress::-moz-progress-bar { background: var(--info); }
 }
 @media (min-width: 760px) {
   .kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .kpi-grid.member-detail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .kpi-card {
   padding: 12px 13px;
@@ -2310,3 +2311,26 @@ progress.progress-paused::-moz-progress-bar { background: var(--warn); }
   border-color: var(--accent);
 }
 
+
+.session-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.session-role {
+  background: var(--subtle);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+.privacy-link { text-align: center; text-decoration: underline; text-underline-offset: 4px; color: var(--muted); }
+.login-card p { line-height: 1.75; }
+.login-card .primary { min-height: 44px; }
+@media (max-width: 600px) {
+  .title-right { flex-wrap: wrap; }
+  .title-right:has(.gpu-entry) .session-role { display: none; }
+}

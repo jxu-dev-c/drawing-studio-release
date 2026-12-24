@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+    <title>隐私说明 · Drawing Studio</title>
+    <style>
+      * { box-sizing: border-box }
+      body { margin: 0; color: #1b2330; background: #fafbfc; font: 16px/1.8 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif }
+      main { max-width: 720px; margin: auto; padding: clamp(32px, 7vw, 80px) 24px }
+      header { display: flex; align-items: center; gap: 12px; font-size: 15px; font-weight: 600 }
+      svg { width: 34px; height: 34px; padding: 7px; background: #1b2330; color: white; border-radius: 10px }
+      h1 { margin: 36px 0 10px; line-height: 1.3; font-size: clamp(28px, 5vw, 36px) }
+      h2 { margin: 26px 0 6px; font-size: 18px }
+      p { margin: 0; color: #475467 }
+      section, footer { margin-top: 26px; border-top: 1px solid #d9dfe8 }
+      footer { padding-top: 20px; font-size: 14px; color: #546378 }
+      a { color: #254fb0; text-underline-offset: 3px }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l4 4M4 20l4-1L21 6a2.8 2.8 0 0 0-4-4L4 15zM12 21h9"/></svg>
+        Drawing Studio
+      </header>
+      <h1>隐私说明</h1>
+      <p>Drawing Studio 是仅限受邀成员使用的私人绘图工作台。本页无需登录。请只上传你有权使用和分享的素材。</p>
+      <section>
+        <h2>登录与权限</h2>
+        <p>Cloudflare Access 通过邮箱验证身份并使用 Cookie 维持登录。工作台使用账号标识区分创作者。普通成员只能查看自己的任务和作品，管理员可管理整个工作台和查看全部记录。</p>
+        <h2>生成与存储</h2>
+        <p>提示词、参数和素材会交给 Google Colab 处理。管理员授权的 Google Drive 用于读取模型、保存作品和相关参数。服务器会保存任务记录、缩略图及临时缓存，数据库和配置会加密备份到 Cloudflare R2。</p>
+        <h2>Google 授权</h2>
+        <p>只有管理员需要授权 Google 账号。服务器使用授权令牌启动和管理 Colab 实例，并在 Drive 中读取、创建、整理或删除相关文件。授权令牌保存在服务器上，用于持续提供这些功能。</p>
+        <h2>保留与删除</h2>
+        <p>可在图库中删除自己的作品。任务记录、Drive 回收站和已有备份可能仍保留副本。需要清除记录或注销访问权限时，请联系邀请你使用工作台的管理员。管理员可在设置中解除绑定，也可在 <a href="https://myaccount.google.com/connections">Google 账号</a>中撤销授权。</p>
+      </section>
+      <footer>在共用设备上使用后，请退出登录并关闭工作台窗口。</footer>
+    </main>
+  </body>
+</html>

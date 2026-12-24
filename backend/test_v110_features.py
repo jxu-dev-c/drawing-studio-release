@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
+import requests
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -34,7 +36,7 @@ from .model_catalog import (  # noqa: E402
     parse_model_source_url,
     resolve_workflow_downloads,
 )
-from .model_downloader import DriveModelDownloader, validate_remote_url  # noqa: E402
+from .model_downloader import COLAB_WORKER_SCRIPT, DriveModelDownloader, validate_remote_url  # noqa: E402
 from .runtime import AdapterError  # noqa: E402
 import colab.bootstrap as bootstrap_mod  # noqa: E402
 import colab.llm_bootstrap as llm_bootstrap  # noqa: E402
@@ -200,6 +202,89 @@ class ZeroDiskDownloaderTests(unittest.IsolatedAsyncioTestCase):
             validate_remote_url('https://169.254.169.254/latest/meta-data', allow_private=False)
         with self.assertRaises(AdapterError):
             validate_remote_url('https://10.0.0.5/a.gguf', allow_private=False)
+
+    def test_colab_worker_uses_fixed_length_puts_and_redacts_drive_errors(self):
+        # Exercise requests and urllib3 on a real socket. Route all traffic to
+        # the fixture, including the worker's hard-coded Drive session URL.
+        payload = b'model123' * 32768 + b'tail'
+        parts = []
+
+        class DriveHandler(_TestModelHandler):
+            reject = False
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                self.send_response(200)
+                self.send_header('Location', base + '/upload?upload_id=private')
+                self.end_headers()
+
+            def do_PUT(self):
+                size = int(self.headers['Content-Length'])
+                parts.append((self.headers.get('Transfer-Encoding'), self.headers['Content-Range'],
+                              self.rfile.read(size)))
+                if self.reject:
+                    self.send_response(400)
+                    self.end_headers()
+                elif len(parts) == 1:
+                    self.send_response(308)
+                    self.send_header('Range', 'bytes=0-262143')
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"id":"uploaded"}')
+
+        DriveHandler.payload = payload
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), DriveHandler) as server:
+            base = f'http://127.0.0.1:{server.server_port}'
+            status = Path(tmp) / 'status.json'
+            config = {'url': base + '/model.safetensors', 'filename': 'model.safetensors',
+                      'kind': 'checkpoints', 'folder_id': 'folder', 'drive_token': 'test-token',
+                      'status_path': str(status), 'skip_existing': False}
+            worker = {'__name__': 'test_colab_download'}
+            with patch('sys.stdin', io.StringIO(json.dumps(config))), patch('signal.signal'):
+                exec(COLAB_WORKER_SCRIPT, worker)
+            worker.update(chunk_size=262144, _validate_colab_url=lambda url: None)
+            send = requests.Session.send
+
+            def local_send(session, request, **options):
+                if request.method == 'POST':
+                    request.url = base + '/session'
+                self.assertTrue(request.url.startswith(base + '/'))
+                options['proxies'] = {}
+                return send(session, request, **options)
+
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                with patch.object(requests.Session, 'send', local_send):
+                    worker['main']()
+                    state = json.loads(status.read_text())
+                    self.assertEqual(state['status'], 'completed', state.get('error'))
+                    self.assertEqual(parts, [(None, 'bytes 0-262143/262148', payload[:-4]),
+                                             (None, 'bytes 262144-262147/262148', b'tail')])
+                    self.assertEqual(state['sha256'], hashlib.sha256(payload).hexdigest())
+                    DriveHandler.reject = True
+                    worker['main']()
+                    state = json.loads(status.read_text())
+                    self.assertEqual(state['status'], 'error')
+                    self.assertIn('400', state['error'])
+                    self.assertNotIn('private', state['error'])
+            finally:
+                server.shutdown()
+
+    def test_colab_probe_failure_writes_terminal_status_without_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status = Path(tmp) / 'status.json'
+            config = {'url': 'https://example.org/model.safetensors?signature=private', 'filename': 'model.safetensors',
+                      'kind': 'checkpoints', 'folder_id': 'folder', 'drive_token': 'test-token', 'status_path': str(status)}
+            with (patch('sys.stdin', io.StringIO(json.dumps(config))), patch('signal.signal'),
+                  patch('socket.getaddrinfo', return_value=[]),
+                  patch.object(requests.Session, 'head', side_effect=requests.ConnectionError(config['url']))):
+                exec(COLAB_WORKER_SCRIPT, {'__name__': '__main__'})
+            state = json.loads(status.read_text())
+            self.assertEqual(state['status'], 'error')
+            self.assertIn('ConnectionError', state['error'])
+            self.assertNotIn('private', state['error'])
 
     async def test_streaming_upload_dedup_and_sha_verification(self):
         payload = os.urandom(600 * 1024 + 12345)  # ~612 KiB -> 3 chunks at 256 KiB chunk_size
@@ -447,13 +532,15 @@ class BootstrapAndVpsFixesTests(unittest.IsolatedAsyncioTestCase):
             ):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://test') as client:
                     hdr = {'Authorization': f'Bearer {key}'}
-                    r_script = await client.get('/api/llm/deploy-script?preset_id=qwen4-35b-a3b-l4-ninfer', headers=hdr)
+                    self.assertEqual((await client.get('/api/llm/deploy-script', headers=hdr)).status_code, 403)
+                    client.cookies.set('drawing_session', auth_obj.issue_session())
+                    r_script = await client.get('/api/llm/deploy-script?preset_id=qwen4-35b-a3b-l4-ninfer')
                     self.assertEqual(r_script.status_code, 200)
                     body = r_script.json()
                     self.assertIn('ops/deploy_llm.py', body['cli_command'])
                     self.assertIn('qwen4-35b-a3b-l4-ninfer', body['cli_command'])
 
-                    r_sync = await client.post('/api/models/m-llm-1/sync', headers=hdr)
+                    r_sync = await client.post('/api/models/m-llm-1/sync')
                     self.assertEqual(r_sync.status_code, 400)
 
         for script in ('ops/deploy_llm.py', 'ops/download_models.py'):

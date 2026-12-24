@@ -3,7 +3,7 @@ import {
   Sparkles, Power, RefreshCw, RotateCcw, Copy, Check, Terminal,
   Send, Square, Trash2, KeyRound, Coins, Cpu, AlertTriangle, ChevronDown, Download, Cloud,
 } from 'lucide-react';
-import { IS_DEMO, api, post, patch, enc } from '../api';
+import { IS_DEMO, api, studioFetch, post, patch, enc } from '../api';
 import { Button, ErrorBox, Field, Section, Status, Fold } from '../ui';
 import { formatCu } from '../taskData';
 import {
@@ -496,7 +496,7 @@ export default function LlmStudio({
     let inReasoningField = false;
 
     try {
-      const resp = await fetch('/api/llm/v1/chat/completions', {
+      const resp = await studioFetch('/api/llm/v1/chat/completions', {
         method: 'POST',
         credentials: 'include',
         signal: controller.signal,

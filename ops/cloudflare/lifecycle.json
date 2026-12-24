@@ -1,0 +1,11 @@
+{
+  "rules": [
+    {
+      "id": "daily-snapshots",
+      "enabled": true,
+      "conditions": { "prefix": "daily/" },
+      "deleteObjectsTransition": { "condition": { "type": "Age", "maxAge": 604800 } },
+      "abortMultipartUploadsTransition": { "condition": { "type": "Age", "maxAge": 86400 } }
+    }
+  ]
+}

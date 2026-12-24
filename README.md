@@ -15,6 +15,8 @@
 
 [核心理念](#设计理念) · [6 大工作台](#6-大工作台) · [界面预览](#界面预览) · [快速部署](#快速部署) · [算力与性能参考](#算力与性能参考) · [系统架构](#系统架构) · [API 与 CLI](#api-与-cli-使用示例)
 
+[Cloudflare 与家用 Mac 部署及备份](./docs/HOME_MAC.md)
+
 <br />
 
 <a href="https://tizenrya.github.io/drawing-studio-release/">
@@ -144,7 +146,9 @@ chmod 700 config/private
 docker compose up -d --build
 ```
 
-首次启动若未指定 `DRAWING_PASSWORD` 环境变量，随机管理员密码会自动生成于 `data/admin-password`（权限 `0600`）。建议置于 HTTPS 反向代理后并关闭 SSE 缓冲：
+使用 Access 的工作台只接受已验证的邮箱身份。管理员由私有配置指定，普通成员只能查看本人任务和作品。开发环境中的 API Key 同样没有管理权限。
+
+本地密码模式首次启动若未指定 `DRAWING_PASSWORD` 环境变量，随机管理员密码会自动生成于 `data/admin-password`（权限 `0600`）。建议置于 HTTPS 反向代理后并关闭 SSE 缓冲：
 
 ```caddyfile
 drawing.example.com {
