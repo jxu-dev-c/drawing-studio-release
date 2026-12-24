@@ -270,12 +270,16 @@ def _classify_http_error(status_code: int, text: str) -> TunnelRequestError:
 
 
 def private_json(path: Path, value):
+    private_text(path, json.dumps(value, ensure_ascii=False))
+
+
+def private_text(path: Path, text: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(value, stream, ensure_ascii=False)
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)

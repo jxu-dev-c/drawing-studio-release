@@ -594,6 +594,16 @@ export async function demoApi(rawPath, options = {}) {
     return clone(state.settings);
   }
 
+  if (path.startsWith('/api/encryption')) {
+    if (path === '/api/encryption/generate') {
+      return { key_id: 'demo00000000', backup: '# 演示数据，不是真实密钥\nAGE-SECRET-KEY-1DEMO\n' };
+    }
+    return {
+      configured: true, key_id: 'demo00000000', keys: [{ id: 'demo00000000', works: state.gallery.length }],
+      missing_keys: [], waiting: 0, plaintext: 0, migration: { running: false, total: 0, done: 0, failed: 0, error: null },
+    };
+  }
+
   if (path === '/api/keys') {
     if (method === 'POST') {
       const id = `key-demo-${++state.seq}`;

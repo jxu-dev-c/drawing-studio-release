@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from .runtime import OAuth, AdapterError, ROOT, private_json
+from .vault import folder_name
 
 API = 'https://www.googleapis.com/drive/v3'
 FOLDER = 'application/vnd.google-apps.folder'
@@ -37,7 +38,7 @@ class Drive:
         self.oauth = OAuth(settings, 'drive')
         self.folder_lock = asyncio.Lock()
         self._folders = None
-        self._project_folders = {}
+        self._live_projects = set()
         self.data = Path(os.environ.get('DRAWING_DATA', str(ROOT / 'data')))
         self._download_locks: dict[str, asyncio.Lock] = {}
         self._clients: dict[tuple[int, str], tuple[httpx.AsyncClient, type]] = {}
@@ -86,7 +87,7 @@ class Drive:
 
     def reset_folder_cache(self):
         self._folders = None
-        self._project_folders.clear()
+        self._live_projects.clear()
 
     async def access_token(self):
         """Internal only: short-lived token for trusted Colab downloads; never HTTP-return it."""
@@ -118,7 +119,9 @@ class Drive:
                 await asyncio.sleep(2 ** attempt)
                 continue
             if r.status_code >= 400:
-                raise AdapterError(f'Drive请求失败（HTTP {r.status_code}），检查授权范围和文件归属')
+                error = AdapterError(f'Drive请求失败（HTTP {r.status_code}），检查授权范围和文件归属')
+                error.status = r.status_code
+                raise error
             return r
         raise AdapterError('Drive重试耗尽')
 
@@ -163,35 +166,21 @@ class Drive:
             self._folders = mapping
             return dict(mapping)
 
-    async def project_folder(self, name, *, create=True):
-        name = str(name or '').strip()
-        if not name:
-            raise AdapterError('项目名称不能为空')
-        cached = self._project_folders.get(name)
-        if cached:
-            return cached
-        folders = await self.folders()
-        projects_root = folders['projects']
-        async with self.folder_lock:
-            cached = self._project_folders.get(name)
-            if cached:
-                return cached
-            fid = await self._folder(name, projects_root, create=create)
-            if fid:
-                self._project_folders[name] = fid
-            return fid
+    async def project_folder(self, known=None):
+        """Reuse a live project folder, or create one whose name reveals nothing."""
+        if known and known not in self._live_projects:
+            await self.list_project_folders()
+        if known in self._live_projects:
+            return known
+        fid = await self._folder(folder_name(), (await self.folders())['projects'])
+        self._live_projects.add(fid)
+        return fid
 
     async def list_project_folders(self):
-        folders = await self.folders()
-        projects_root = folders['projects']
-        query = f"trashed=false and mimeType='{FOLDER}' and '{q(projects_root)}' in parents"
-        rows = await self._list(query)
-        rows.sort(key=lambda r: (r.get('name') or '').lower())
-        for row in rows:
-            name = str(row.get('name') or '').strip()
-            if name and row.get('id'):
-                self._project_folders[name] = row['id']
-        return rows
+        projects_root = (await self.folders())['projects']
+        rows = await self._list(f"trashed=false and mimeType='{FOLDER}' and '{q(projects_root)}' in parents")
+        self._live_projects = {row['id'] for row in rows}
+        return sorted(rows, key=lambda r: (r.get('name') or '').lower())
 
     async def list_folder_files(self, folder_id, *, recursive=True):
         root_id = file_id(folder_id)
@@ -491,6 +480,9 @@ class Drive:
         )).json()
 
     async def download_text(self, ident, max_bytes=5 * 1024 * 1024):
+        return (await self.download_bytes(ident, max_bytes)).decode('utf-8', errors='replace')
+
+    async def download_bytes(self, ident, max_bytes=5 * 1024 * 1024):
         ident = file_id(ident)
         for attempt in range(4):
             token = await self.oauth.token(force=attempt > 0)
@@ -512,7 +504,7 @@ class Drive:
                         buf.extend(chunk)
                         if len(buf) > max_bytes:
                             raise AdapterError('Drive元数据文件过大')
-                    return buf.decode('utf-8', errors='replace')
+                    return bytes(buf)
             except httpx.HTTPError:
                 if attempt == 3:
                     raise AdapterError('Drive读取文件网络异常') from None
@@ -520,7 +512,11 @@ class Drive:
         raise AdapterError('Drive读取文件未完成')
 
     async def trash(self, ident):
-        await self._request('PATCH', '/files/' + file_id(ident), json={'trashed': True}, params={'supportsAllDrives': 'true'})
+        try:
+            await self._request('PATCH', '/files/' + file_id(ident), json={'trashed': True}, params={'supportsAllDrives': 'true'})
+        except AdapterError as exc:
+            if getattr(exc, 'status', None) != 404:  # Already gone is the requested outcome.
+                raise
         return {'id': ident, 'trashed': True}
 
 

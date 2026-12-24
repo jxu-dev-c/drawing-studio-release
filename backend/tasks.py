@@ -785,7 +785,9 @@ class Tasks:
                     gallery_record = self.db.get("gallery", parent_id)
                     if gallery_record and gallery_record.get("local_path"):
                         local = Path(gallery_record["local_path"])
-            if not local.is_file() and gallery_record and gallery_record.get("drive_file_id") and self.drive:
+            if not local.is_file() and gallery_record and gallery_record.get("drive_file_id") and self.gallery:
+                local = await self.gallery.ensure_local_file(gallery_record, trim=False)
+            elif not local.is_file() and gallery_record and gallery_record.get("drive_file_id") and self.drive:
                 local.parent.mkdir(parents=True, exist_ok=True)
                 await self.drive.download(gallery_record["drive_file_id"], local)
             if not local.is_file():

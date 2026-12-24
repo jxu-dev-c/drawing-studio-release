@@ -31,6 +31,7 @@ from .media import save_media
 from .database import Database
 from .auth import Auth, digest, password_hash, password_hash_async
 from .gallery import Gallery, normalize_project_name, record_project
+from .vault import VaultError
 
 mimetypes.add_type('image/webp', '.webp')
 mimetypes.add_type('video/webm', '.webm')
@@ -205,6 +206,7 @@ async def lifespan(app):
     from .llm_runtime import LlmRuntime
     from .runtime import Runtime
     from .drive import Drive
+    from .vault import Vault
     from .comfy import Comfy
     from .workflows import WorkflowStore
     from .tasks import Tasks
@@ -236,7 +238,9 @@ async def lifespan(app):
     sync_res = workflows.sync_bundled(ROOT / 'workflows')
     if sync_res['added']:
         log.info('Synced %d bundled workflow preset(s): %s', len(sync_res['added']), ', '.join(sync_res['added']))
-    gallery = Gallery(db, drive, DATA, settings=settings)
+    # Beside the Drive credentials: private to the service account, outside the data and backup sets.
+    vault = Vault(lambda: drive.oauth.path.with_name('media-keys.txt'))
+    gallery = Gallery(db, drive, DATA, settings=settings, vault=vault)
     oauth_flows = OAuthFlowManager(runtime, drive)
     model_downloader = DriveModelDownloader(
         db,
@@ -250,6 +254,7 @@ async def lifespan(app):
     tasks = Tasks(db, runtime, comfy, drive, workflows, emit, gallery=gallery, sync_model=sync_model)
     await tasks.start()
     watchdog = spawn(idle_watchdog())
+    spawn(gallery.resume_archives())
     yield
     watchdog.cancel()
     if model_downloader is not None:
@@ -447,6 +452,10 @@ async def get_settings():
         result['colab_account_email'] = ''
         result['active_colab_account'] = result.get('active_colab_account') or 'default'
         result['colab_accounts'] = result.get('colab_accounts') or []
+    try:
+        result['encryption_configured'] = bool(gallery and gallery.vault.key_ids())
+    except VaultError:
+        result['encryption_configured'] = False
     if result.get('prune_local_after_archive') is None:
         result['prune_local_after_archive'] = True
     if result.get('comfy_workers') is None:
@@ -551,6 +560,42 @@ async def update_settings(request: Request):
         response.set_cookie('drawing_session', new_token, httponly=True, samesite='strict', secure=request.url.scheme == 'https', max_age=86400 * 30)
         return response
     return result
+
+
+# Admin only by default. No route returns a stored key, not even to an admin.
+@app.get('/api/encryption')
+async def encryption_status():
+    return await asyncio.to_thread(gallery.encryption_status)
+
+
+@app.post('/api/encryption/generate')
+async def generate_encryption_key():
+    """A new key is shown once and not stored. Importing the saved backup enables it."""
+    key_id, backup = gallery.vault.generate()
+    return JSONResponse({'key_id': key_id, 'backup': backup}, headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/encryption/key')
+async def import_encryption_key(request: Request):
+    body = await request.json()
+    backup = body.get('backup') if isinstance(body, dict) else None
+    if not isinstance(backup, str) or not 0 < len(backup) <= 4096:
+        raise HTTPException(400, '请提供密钥备份内容')
+    await asyncio.to_thread(gallery.vault.add, backup)
+    spawn(gallery.resume_archives())
+    return await encryption_status()
+
+
+@app.post('/api/encryption/migrate', status_code=202)
+async def migrate_plaintext_media():
+    if gallery.migration['running']:
+        raise HTTPException(409, '迁移正在进行')
+    gallery.vault.active()
+    if not drive or not drive.is_configured():
+        raise HTTPException(409, 'Google Drive 未配置或未授权')
+    gallery.migration = {**gallery.migration, 'running': True}
+    spawn(gallery.encrypt_existing())
+    return await encryption_status()
 
 
 @app.get('/api/keys')
@@ -2075,11 +2120,17 @@ async def retry_archive(image_id: str):
 
 @app.delete('/api/gallery/{image_id}')
 async def delete_image(image_id: str):
+    # An upload in progress must finish first, or it would recreate the deleted record.
+    async with gallery.archive_lock(image_id):
+        return await _delete_image(image_id)
+
+
+async def _delete_image(image_id):
     row = _require_gallery_row(image_id)
-    if row.get('drive_file_id') and drive:
-        await drive.trash(row['drive_file_id'])
-    if row.get('metadata_file_id') and drive:
-        await drive.trash(row['metadata_file_id'])
+    for file_id in (row.get('drive_file_id'), row.get('metadata_file_id'), *(row.get('plaintext_files') or ())):
+        if file_id and drive:
+            await drive.trash(file_id)
+    gallery.discard_staged(image_id)
     if row.get('local_path'):
         Path(row['local_path']).unlink(missing_ok=True)
     (DATA / 'images' / (image_id + '.json')).unlink(missing_ok=True)

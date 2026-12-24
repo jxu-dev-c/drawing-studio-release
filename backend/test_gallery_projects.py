@@ -15,6 +15,7 @@ from .database import Database
 from .drive import Drive
 from .gallery import Gallery
 from .tasks import Tasks
+from .vault import OBJECT, Vault, folder_name
 from .workflows import WorkflowStore
 
 
@@ -24,6 +25,18 @@ def png_bytes(size=(40, 60), color=(20, 120, 220)):
     return buf.getvalue()
 
 
+def key_vault(root):
+    vault = Vault(lambda: Path(root) / 'private/media-keys.txt')
+    vault.add(vault.generate()[1])
+    return vault
+
+
+async def archived(db):
+    async with asyncio.timeout(10):
+        while any(row.get('archive_status') == 'pending' for row in db.list('gallery')):
+            await asyncio.sleep(0.005)
+
+
 class FakeDrive:
     def __init__(self):
         self.root_id = 'drv-root'
@@ -31,8 +44,7 @@ class FakeDrive:
         self.originals_id = 'drv-originals'
         self.upscaled_id = 'drv-upscaled'
         self.projects_root_id = 'drv-projects'
-        self.project_folders = {}  # name -> id
-        self.folder_names = {}  # id -> name
+        self.folder_names = {}  # id -> the name Drive can see
         self.files = {}  # id -> {'id', 'name', 'parents', 'mimeType', 'modifiedTime', 'bytes'}
         self.upload_calls = []
         self.move_calls = []
@@ -57,19 +69,17 @@ class FakeDrive:
             'projects': self.projects_root_id,
         }
 
-    async def project_folder(self, name, *, create=True):
-        if name in self.project_folders:
-            return self.project_folders[name]
-        if not create:
-            return None
+    def add_folder(self, name):
         self._seq += 1
         fid = f'drv-proj-{self._seq}'
-        self.project_folders[name] = fid
         self.folder_names[fid] = name
         return fid
 
+    async def project_folder(self, known=None):
+        return known if known in self.folder_names else self.add_folder(folder_name())
+
     async def list_project_folders(self):
-        return [{'id': fid, 'name': name} for name, fid in sorted(self.project_folders.items())]
+        return [{'id': fid, 'name': name} for fid, name in self.folder_names.items()]
 
     async def list_folder_files(self, folder_id, *, recursive=True):
         return [
@@ -88,6 +98,9 @@ class FakeDrive:
         fid = f'drv-file-{self._seq}'
         fname = name or Path(path).name
         data = Path(path).read_bytes()
+        for row in self.files.values():  # Same retry rule as Drive.upload.
+            if (row['name'], row['parents'], row['bytes']) == (fname, [parent], data):
+                return row
         self.files[fid] = {
             'id': fid,
             'name': fname,
@@ -107,15 +120,14 @@ class FakeDrive:
 
     async def rename_file(self, ident, new_name):
         self.rename_calls.append((ident, new_name))
-        old_name = self.folder_names.get(ident)
-        if old_name and old_name in self.project_folders:
-            del self.project_folders[old_name]
-        self.project_folders[new_name] = ident
         self.folder_names[ident] = new_name
         return {'id': ident, 'name': new_name}
 
     async def download_text(self, ident, max_bytes=5 * 1024 * 1024):
         return self.files[ident]['bytes'].decode('utf-8')
+
+    async def download_bytes(self, ident, max_bytes=5 * 1024 * 1024):
+        return self.files[ident]['bytes']
 
     async def download(self, ident, dest):
         self.download_calls.append(ident)
@@ -127,9 +139,7 @@ class FakeDrive:
     async def trash(self, ident):
         self.trash_calls.append(ident)
         self.files.pop(ident, None)
-        if ident in self.folder_names:
-            name = self.folder_names.pop(ident)
-            self.project_folders.pop(name, None)
+        self.folder_names.pop(ident, None)
         return {'id': ident, 'trashed': True}
 
 
@@ -140,7 +150,7 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
             db = Database(root / 'studio.sqlite3')
             cfg = {'prune_local_after_archive': False}
             fake_drive = FakeDrive()
-            gallery = Gallery(db, fake_drive, root, settings=lambda: cfg)
+            gallery = Gallery(db, fake_drive, root, settings=lambda: cfg, vault=key_vault(root))
 
             for i in range(5):
                 project_name = '角色设定' if i < 3 else ''
@@ -162,7 +172,7 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
                     db.save('gallery', {'id': rec['id'], 'favorite': True, 'tags': ['cover']})
 
             # Wait for background archive tasks
-            await asyncio.sleep(0.05)
+            await archived(db)
 
             from . import main
             with patch.multiple(main, db=db, gallery=gallery, drive=fake_drive, DATA=root), \
@@ -224,11 +234,11 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
             db = Database(root / 'studio.sqlite3')
             cfg = {'prune_local_after_archive': True}
             fake_drive = FakeDrive()
-            gallery = Gallery(db, fake_drive, root, settings=lambda: cfg)
+            gallery = Gallery(db, fake_drive, root, settings=lambda: cfg, vault=key_vault(root))
 
             # Archive image under project "海报合集" with default auto-prune=True
             rec = await gallery.archive('task-1', png_bytes((120, 180)), 'hero.png', {'prompt': 'moss art', 'project': '海报合集'})
-            await asyncio.sleep(0.05)
+            await archived(db)
 
             saved = db.get('gallery', rec['id'])
             self.assertEqual(saved['archive_status'], 'saved')
@@ -239,8 +249,9 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(Path(saved['local_path']).exists())
             self.assertFalse((root / 'images' / (saved['id'] + '.json')).exists())
             self.assertTrue((root / 'thumbnails' / (saved['id'] + '.webp')).is_file())
-            # Uploaded into Drive outputs/projects/海报合集/
-            proj_folder_id = fake_drive.project_folders['海报合集']
+            # Uploaded as ciphertext into this project's randomly named folder
+            proj_folder_id = db.get('projects', '海报合集')['sealed_folder_id']
+            self.assertTrue(OBJECT.fullmatch(fake_drive.files[saved['drive_file_id']]['name']))
             self.assertEqual(saved['drive_parent_id'], proj_folder_id)
             self.assertIn(proj_folder_id, fake_drive.files[saved['drive_file_id']]['parents'])
 
@@ -257,16 +268,17 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
                     mv = await client.patch(f"/api/gallery/{saved['id']}", json={'project': '角色设定'})
                     self.assertEqual(mv.status_code, 200)
                     self.assertEqual(mv.json()['project'], '角色设定')
-                    new_folder_id = fake_drive.project_folders['角色设定']
+                    new_folder_id = db.get('projects', '角色设定')['sealed_folder_id']
                     self.assertIn(new_folder_id, fake_drive.files[saved['drive_file_id']]['parents'])
                     self.assertIn(new_folder_id, fake_drive.files[saved['metadata_file_id']]['parents'])
 
-                    # Rename project -> renames Drive folder and updates items
+                    # Rename project -> replaces the encrypted name and updates items
                     rn = await client.patch('/api/gallery/projects/角色设定', json={'name': '设定V2'})
                     self.assertEqual(rn.status_code, 200)
                     self.assertEqual(db.get('gallery', saved['id'])['project'], '设定V2')
-                    self.assertIn('设定V2', fake_drive.project_folders)
-                    self.assertNotIn('角色设定', fake_drive.project_folders)
+                    self.assertEqual(db.get('projects', '设定V2')['sealed_folder_id'], new_folder_id)
+                    self.assertIsNone(db.get('projects', '角色设定'))
+                    self.assertEqual(fake_drive.rename_calls, [])
 
                     # On-demand download restores from Drive, and manual prune clears it again
                     dl = await client.get(saved['url'])
@@ -280,10 +292,10 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
                     # Delete empty project "海报合集" trashes empty Drive folder
                     del_empty = await client.delete('/api/gallery/projects/海报合集')
                     self.assertEqual(del_empty.status_code, 200)
-                    self.assertNotIn('海报合集', fake_drive.project_folders)
+                    self.assertNotIn(proj_folder_id, fake_drive.folder_names)
 
                     # Seed an external file directly into a new Drive project folder "外部漫画" (without sidecar)
-                    ext_fid = await fake_drive.project_folder('外部漫画', create=True)
+                    ext_fid = fake_drive.add_folder('外部漫画')
                     ext_bytes = png_bytes((80, 100), (240, 40, 40))
                     fake_drive.files['drv-ext-1'] = {
                         'id': 'drv-ext-1',
@@ -320,10 +332,10 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
             cfg = {'prune_local_after_archive': True}
             fake_drive = FakeDrive()
             fake_drive.fail_upload = True
-            gallery = Gallery(db, fake_drive, root, settings=lambda: cfg)
+            gallery = Gallery(db, fake_drive, root, settings=lambda: cfg, vault=key_vault(root))
 
             rec = await gallery.archive('t-fail', png_bytes(), 'keep.png', {'prompt': 'keep'})
-            await asyncio.sleep(0.05)
+            await archived(db)
             after = db.get('gallery', rec['id'])
             self.assertEqual(after['archive_status'], 'retry')
             self.assertTrue(Path(after['local_path']).is_file())
@@ -335,10 +347,10 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
             store = WorkflowStore(root)
             cfg = {'prune_local_after_archive': False}
             fake_drive = FakeDrive()
-            gallery = Gallery(db, fake_drive, root, settings=lambda: cfg)
+            gallery = Gallery(db, fake_drive, root, settings=lambda: cfg, vault=key_vault(root))
 
             src = await gallery.archive('t0', png_bytes(), 'base.png', {'prompt': 'base', 'project': '连载A'})
-            await asyncio.sleep(0.05)
+            await archived(db)
 
             db.save('models', {'id': 'ckpt-1', 'name': 'sdxl.safetensors', 'filename': 'sdxl.safetensors', 'kind': 'checkpoints'})
             t = Tasks(db, None, None, fake_drive, store, lambda *a: None, gallery=gallery)
@@ -357,7 +369,7 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
             subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=green:s=64x48:d=0.2', '-y', str(v2_path)], check=True)
             v1 = await gallery.archive('tv1', v1_path.read_bytes(), 'v1.mp4', {'project': '视频项目'})
             v2 = await gallery.archive('tv2', v2_path.read_bytes(), 'v2.mp4', {'project': '视频项目'})
-            await asyncio.sleep(0.05)
+            await archived(db)
 
             from . import main
             with patch.multiple(main, db=db, gallery=gallery, drive=fake_drive, DATA=root), \
@@ -380,7 +392,7 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
                     res = await client.post('/api/gallery/concat', json={'ids': [v1['id'], v2['id']], 'trim_overlap_frames': 0})
                     self.assertEqual(res.status_code, 200)
                     self.assertEqual(res.json()['project'], '视频项目')
-                    await asyncio.sleep(0.05)
+                    await archived(db)
 
     async def test_drive_class_folders_and_move_helpers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -401,8 +413,6 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
                         return Resp({'files': [{'id': 'f-outputs'}]})
                     if "name='projects'" in q_str:
                         return Resp({'files': [{'id': 'f-projects'}]})
-                    if "name='myproj'" in q_str:
-                        return Resp({'files': [{'id': 'f-myproj'}]})
                     return Resp({'files': [{'id': 'f-sub'}]})
                 if method == 'GET' and path == '/files/file-1':
                     return Resp({'id': 'file-1', 'parents': ['f-old']})
@@ -413,8 +423,10 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
             drv._request = fake_request
             folders = await drv.folders()
             self.assertEqual(folders['projects'], 'f-projects')
-            pf = await drv.project_folder('myproj')
-            self.assertEqual(pf, 'f-myproj')
+            self.assertEqual(await drv.project_folder('f-sub'), 'f-sub')
+            self.assertEqual(await drv.project_folder(), 'f-sub')
+            listing = [c[2]['params']['q'] for c in calls if c[0] == 'GET']
+            self.assertRegex(listing[-1], "name='ds1-[0-9a-f]{32}'")
             moved = await drv.move_file('file-1', 'f-myproj')
             self.assertEqual(moved['parents'], ['f-myproj'])
             patch_call = next(c for c in calls if c[0] == 'PATCH')
@@ -427,11 +439,11 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
             db = Database(root / 'studio.sqlite3')
             cfg = {'prune_local_after_archive': True}
             fake_drive = FakeDrive()
-            gallery = Gallery(db, fake_drive, root, settings=lambda: cfg)
+            gallery = Gallery(db, fake_drive, root, settings=lambda: cfg, vault=key_vault(root))
 
             # 1. Archived image generates both thumbnail and HD preview before auto-prune removes PNG
             rec = await gallery.archive('t-prev', png_bytes((120, 180)), 'hero.png', {'prompt': 'hd preview'})
-            await asyncio.sleep(0.05)
+            await archived(db)
             prev_path = root / 'previews' / (rec['id'] + '.webp')
             self.assertTrue(prev_path.is_file())
             self.assertFalse(Path(rec['local_path']).exists())
@@ -449,7 +461,7 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
 
                     # Large Drive-only image (2000x1000) scales down to 1600x800 WebP on first /preview, caches on disk
                     large_bytes = png_bytes((2000, 1000), (80, 160, 220))
-                    proj_id = await fake_drive.project_folder('高清测试', create=True)
+                    proj_id = fake_drive.add_folder('高清测试')
                     fake_drive.files['drv-large'] = {
                         'id': 'drv-large',
                         'name': 'wide.png',
@@ -478,7 +490,7 @@ class GalleryProjectsAndPaginationTests(unittest.IsolatedAsyncioTestCase):
 
                     # Small image (80x100) is NOT upscaled
                     small_row = await gallery.archive('t-small', png_bytes((80, 100)), 'small.png', {'prompt': 'tiny'})
-                    await asyncio.sleep(0.05)
+                    await archived(db)
                     r_small = await client.get(small_row['preview_url'])
                     with Image.open(io.BytesIO(r_small.content)) as im_small:
                         self.assertEqual(im_small.size, (80, 100))

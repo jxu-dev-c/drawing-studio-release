@@ -198,7 +198,7 @@ flowchart LR
     CP["Drawing Studio 控制面 (FastAPI + SQLite WAL)<br/>• Auth (scrypt + 持久化 Session + ds- API Key)<br/>• 任务队列 & 双端口/双引擎隔离调度<br/>• 三层分级图库 (512M/256M LRU)<br/>• 模型流式上传器 (8 MiB 有界缓冲)"]
     ColabImg["Google Colab · 生图实例<br/>ComfyUI Workers (:8188 / :8189)<br/>MOSS / SDXL / MiniMax H3 / SeedVR2 / RIFE"]
     ColabLlm["Google Colab · 大模型实例<br/>NInfer / llama-server (:18080)<br/>WS Keep-Alive 池 / SSE Heartbeat / 可选 FRP"]
-    Drive["Google Drive (独立存储账号)<br/>DrawingStudio/<br/>├── models/ (14 类标准目录含 llm/)<br/>├── workflows/<br/>└── outputs/projects/<项目名>/"]
+    Drive["Google Drive (独立存储账号)<br/>DrawingStudio/<br/>├── models/ (14 类标准目录含 llm/)<br/>├── workflows/<br/>└── outputs/（作品以密文保存）"]
 
     Client <-->|"HTTPS / SSE / /v1/* / /comfy/*"| CP
     CP <-->|"Colab Tunnel + Authenticated Jupyter WS"| ColabImg

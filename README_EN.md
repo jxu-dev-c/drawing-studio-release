@@ -198,7 +198,7 @@ flowchart LR
     CP["Drawing Studio Control Plane (FastAPI + SQLite WAL)<br/>• Auth (Async scrypt + Persistent Sessions + ds- Keys)<br/>• Task Queue & Dual-Port / Dual-Engine Scheduler<br/>• 3-Tier Gallery (512M/256M LRU)<br/>• Bounded 8 MiB Streaming Downloader"]
     ColabImg["Google Colab · Image GPU<br/>ComfyUI Workers (:8188 / :8189)<br/>MOSS / SDXL / MiniMax H3 / SeedVR2 / RIFE"]
     ColabLlm["Google Colab · LLM GPU<br/>NInfer / llama-server (:18080)<br/>Keep-Alive WS Pool / SSE Heartbeat / Optional FRP"]
-    Drive["Google Drive (Dedicated Storage Account)<br/>DrawingStudio/<br/>├── models/ (14 Folders incl. llm/)<br/>├── workflows/<br/>└── outputs/projects/<Project>/"]
+    Drive["Google Drive (Dedicated Storage Account)<br/>DrawingStudio/<br/>├── models/ (14 Folders incl. llm/)<br/>├── workflows/<br/>└── outputs/ (encrypted works)"]
 
     Client <-->|"HTTPS / SSE / /v1/* / /comfy/*"| CP
     CP <-->|"Colab Tunnel + Authenticated Jupyter WS"| ColabImg

@@ -26,6 +26,8 @@ const readStoredLimit = () => {
 
 export default function Gallery({
   admin,
+  settings,
+  openSettings,
   runtime,
   models,
   workflows,
@@ -247,6 +249,11 @@ export default function Gallery({
       await refreshProjects?.();
       await load();
       setNotice(`Drive 同步完成：发现 ${res.projects_found || 0} 个项目文件夹，新增 ${res.added || 0} 项，更新 ${res.moved || 0} 项`);
+      if (res.missing_keys?.length) {
+        setError(`部分作品缺少密钥 ${res.missing_keys.join('、')}，未能恢复。请在设置中导入对应备份后重新同步。`);
+      } else if (res.unreadable) {
+        setError(`${res.unreadable} 项加密作品不完整或已损坏，未导入。`);
+      }
     } catch (e) {
       setError(e.message);
     } finally {
@@ -399,6 +406,13 @@ export default function Gallery({
           )}
         </div>}
       </div>
+
+      {admin && settings?.encryption_configured === false && (
+        <div className="error" role="alert">
+          <span>尚未设置加密密钥。新作品只保存在服务器本机，设置密钥后会自动加密并归档到 Drive。</span>
+          <button type="button" onClick={openSettings}>设置密钥</button>
+        </div>
+      )}
 
       <div className="toolbar">
         <div className="search">
@@ -771,14 +785,14 @@ function ImageDetail({
         </span>
         <div className="row" style={{ gap: '6px' }}>
           <span className="pill tone-muted">{projectLabel(i.project || i.album)}</span>
-          <span className="pill tone-muted">{storageLabel}</span>
+          <span className="pill tone-muted">{storageLabel}{i.archive_status === 'saved' && admin ? (i.key_id ? ' · 已加密' : ' · 未加密') : ''}</span>
           <IconButton icon={Heart} label={i.favorite ? '取消收藏' : '收藏作品'} aria-pressed={!!i.favorite} onClick={() => act(() => update(i.id, { favorite: !i.favorite }))} />
         </div>
       </div>
       <ErrorBox error={error} />
       {admin && i.archive_status === 'retry' && (
         <div className="error">
-          <span>Drive 归档失败：{i.archive_error || '尚未完成归档'}</span>
+          <span>尚未归档到 Drive：{i.archive_error || '等待重试'}</span>
           <Button onClick={() => act(async () => { await post(`/api/gallery/${enc(i.id)}/archive`); await open(i.id); })}>重试归档</Button>
         </div>
       )}
@@ -973,7 +987,7 @@ function ProjectModal({ modal, onClose, onSaved }) {
       >
         <Field
           label="项目名称"
-          hint="将在 Google Drive 的 DrawingStudio/outputs/projects/<项目名> 下创建或重命名对应文件夹。"
+          hint="项目名称会加密保存，Google Drive 中只显示随机文件夹名。"
         >
           <input value={name} onChange={e => setName(e.target.value)} placeholder="例如：角色设定 / 海报合集" autoFocus required />
         </Field>
