@@ -448,7 +448,7 @@ export default function LlmStudio({
     ready: 4,
   })[llmRuntime?.state] ?? -1;
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://drawing.tizenty.xyz';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://studio.example.org';
   const activeModelAlias = llmRuntime?.model_alias || form.model_alias || 'qwen3.8-27b-uncensored';
   const snippets = buildOpenAiSnippets({ origin, basePath: '/api/llm/v1', modelAlias: activeModelAlias });
   const unifiedSnippets = buildOpenAiSnippets({ origin, basePath: '/v1', modelAlias: activeModelAlias });

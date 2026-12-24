@@ -34,7 +34,12 @@ class HomeMacTests(unittest.IsolatedAsyncioTestCase):
     def test_launchd_loopback_account_and_no_secrets_in_plists(self):
         launchd.generate(self.root)
         jobs = {p.stem.split('.')[-1]: plistlib.loads(p.read_bytes()) for p in self.root.glob('*.plist')}
-        self.assertEqual(set(jobs), {'backend', 'tunnel', 'backup'})
+        self.assertEqual(set(jobs), {'backend', 'tunnel', 'backup', 'updater'})
+        # Root runs only the installed script, never anything from the replaceable app directory.
+        updater = jobs.pop('updater')
+        self.assertNotIn('UserName', updater)
+        self.assertEqual(updater['ProgramArguments'], ['/bin/bash', '/Library/DrawingStudio/deploy/update.sh'])
+        self.assertNotIn('homebrew', json.dumps(updater))
         for job in jobs.values():
             self.assertEqual(job['UserName'], '_drawingstudio')
             self.assertEqual(job['Umask'], 0o077)

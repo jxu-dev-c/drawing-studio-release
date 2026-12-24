@@ -46,13 +46,13 @@ test('getLlmVramWarning flags tight or oversized configs on L4 24GB', () => {
 
 test('buildOpenAiSnippets builds valid baseUrl and curl/python snippets', () => {
   const res = buildOpenAiSnippets({
-    origin: 'https://drawing.tizenty.xyz/',
+    origin: 'https://studio.example.org/',
     basePath: '/api/llm/v1',
     modelAlias: 'qwen3.8-27b-uncensored',
   });
-  assert.equal(res.baseUrl, 'https://drawing.tizenty.xyz/api/llm/v1');
-  assert.match(res.curl, /https:\/\/drawing\.tizenty\.xyz\/api\/llm\/v1\/chat\/completions/);
-  assert.match(res.python, /base_url="https:\/\/drawing\.tizenty\.xyz\/api\/llm\/v1"/);
+  assert.equal(res.baseUrl, 'https://studio.example.org/api/llm/v1');
+  assert.match(res.curl, /https:\/\/studio\.example\.org\/api\/llm\/v1\/chat\/completions/);
+  assert.match(res.python, /base_url="https:\/\/studio\.example\.org\/api\/llm\/v1"/);
   assert.match(res.python, /model="qwen3\.8-27b-uncensored"/);
 });
 

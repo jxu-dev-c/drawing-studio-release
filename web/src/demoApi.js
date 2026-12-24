@@ -293,6 +293,7 @@ export async function demoApi(rawPath, options = {}) {
   const search = parsedUrl.searchParams;
   const body = parseBody(options);
 
+  if (path === '/api/system/version') return { commit: '', number: 0, automatic: false, update: {} };
   if (path === '/api/auth/login') return { ok: true };
   if (path === '/api/auth/status') return { authenticated: true };
 

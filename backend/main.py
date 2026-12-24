@@ -27,10 +27,11 @@ from .access import (
     CloudflareAccess, Principal, authorize, visible_list, visible_media, visible_model, visible_task,
     visible_workflow,
 )
-from .media import save_media
+from .media import save_media, video_busy
 from .database import Database
 from .auth import Auth, digest, password_hash, password_hash_async
 from .gallery import Gallery, normalize_project_name, record_project
+from .release import API_LEVEL, ActiveRequests, Release
 from .vault import VaultError
 
 mimetypes.add_type('image/webp', '.webp')
@@ -56,6 +57,7 @@ if not initial:
             print(f'[Drawing Studio] 初始管理员密码 (data/admin-password): {password}', flush=True)
     db.save('settings', initial)
 auth = Auth(db)
+release = Release(ROOT, DATA)
 listeners = set()
 runtime = llm_runtime = cu_ledger = drive = comfy = workflows = tasks = gallery = oauth_flows = model_downloader = None
 background = set()
@@ -255,6 +257,7 @@ async def lifespan(app):
     await tasks.start()
     watchdog = spawn(idle_watchdog())
     spawn(gallery.resume_archives())
+    release.announce()
     yield
     watchdog.cancel()
     if model_downloader is not None:
@@ -326,7 +329,8 @@ async def authenticate(request: Request, call_next):
     static = request.method in ('GET', 'HEAD') and (
         path in {'/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'}
         or path.startswith('/assets/'))
-    public = (request.method, path) == ('GET', '/privacy')
+    public = (request.method, path) == ('GET', '/privacy') or (
+        (request.method, path) == ('GET', '/api/system/ready') and release.is_updater(request))
     principal = None
     if not public and (access or ((request.method, path) not in LOCAL_PUBLIC and not static)):
         try:
@@ -352,6 +356,10 @@ async def authenticate(request: Request, call_next):
     return response
 
 
+# Added last, so it is outermost and sees the whole response body.
+app.add_middleware(ActiveRequests)
+
+
 @app.exception_handler(ValueError)
 async def invalid_value(request, exc):
     return JSONResponse({'detail': str(exc)}, status_code=400)
@@ -372,9 +380,43 @@ async def auth_status(request: Request):
     try:
         principal = request.state.principal if access else await identify(request)
     except HTTPException:
-        return {'authenticated': False, 'mode': 'local'}
+        return {'authenticated': False, 'mode': 'local', 'api_level': API_LEVEL}
     return {'authenticated': True, 'mode': 'access' if access else 'local', 'role': principal.role,
-            'user_id': principal.owner_id, 'expires_at': principal.expires_at}
+            'user_id': principal.owner_id, 'expires_at': principal.expires_at, 'api_level': API_LEVEL}
+
+
+def restart_blockers():
+    """Work that a restart would lose. Queued and submitted tasks resume by themselves."""
+    blockers = set()
+    if model_downloader is not None and model_downloader.busy():
+        blockers.add('model_download')
+    if any(not task.done() for task in sync_tasks.values()) or any(lock.locked() for lock in sync_locks.values()):
+        blockers.add('model_sync')
+    for rt in (runtime, llm_runtime):
+        # Held only while this process starts, stops or resets a GPU, unlike the saved state.
+        if rt is not None and rt.lifecycle_lock.locked():
+            blockers.add('gpu')
+    for row in db.active_tasks():
+        if row.get('status') == 'running' and not row.get('prompt_id'):
+            blockers.add('task_submit')
+    if gallery is not None and gallery.migration['running']:
+        blockers.add('encryption')
+    if video_busy():
+        blockers.add('video')
+    if ActiveRequests.count:
+        blockers.add('requests')
+    return sorted(blockers)
+
+
+@app.get('/api/system/ready', include_in_schema=False)
+async def system_ready():
+    return {'ok': True, 'commit': release.commit, 'number': release.number, 'pid': os.getpid(),
+            'blockers': restart_blockers()}
+
+
+@app.get('/api/system/version')
+async def system_version():
+    return release.public()
 
 
 @app.get('/privacy', include_in_schema=False)
