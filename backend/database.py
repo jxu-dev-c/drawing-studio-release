@@ -477,6 +477,12 @@ class Database:
         with self.lock, self.connect() as c:
             return [json.loads(r['payload']) for r in c.execute('SELECT payload FROM records WHERE kind=? ORDER BY rowid DESC', (kind,))]
 
+    def trim(self, kind, keep):
+        """Drop the oldest records of a log."""
+        with self.lock, self.connect() as c:
+            c.execute('DELETE FROM records WHERE kind=? AND rowid <= (SELECT rowid FROM records WHERE kind=? '
+                      'ORDER BY rowid DESC LIMIT 1 OFFSET ?)', (kind, kind, keep))
+
     def ids(self, kind):
         with self.lock, self.connect() as c:
             return {r['id'] for r in c.execute('SELECT id FROM records WHERE kind=?', (kind,))}

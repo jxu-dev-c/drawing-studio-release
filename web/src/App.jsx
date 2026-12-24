@@ -562,6 +562,8 @@ export default function App({ session, onLogout }) {
     setNotice('演示环境已重置为初始状态');
   };
 
+  // Behind Access, programs use their own hostname. Local setups have only one.
+  const apiOrigin = session.mode === 'access' ? session.api_origin || '' : window.location.origin;
   const activeTasks = validTasks(tasks)
     .filter(isTaskActive)
     .sort((a, b) => (a.status === 'running' ? 0 : 1) - (b.status === 'running' ? 0 : 1));
@@ -648,6 +650,7 @@ export default function App({ session, onLogout }) {
         <div hidden={page !== 'llm'}>
           <ErrorBoundary name="llm" title="大模型工作台渲染异常">
             <LlmStudio
+              apiOrigin={apiOrigin}
               llmRuntime={llmRuntime}
               llmError={errors.llm_runtime}
               llmPresets={llmPresets}
@@ -736,7 +739,7 @@ export default function App({ session, onLogout }) {
       )}
       {notice && <div className="toast" role="status"><Check size={16} />{notice}</div>}
       {admin && settingsOpen && (
-        <SettingsPanel accessMode={session.mode === 'access'} settings={settings} theme={theme} setTheme={setTheme} onClose={() => setSettingsOpen(false)} refresh={refresh} setNotice={setNotice} initialError={errors.settings} />
+        <SettingsPanel accessMode={session.mode === 'access'} apiOrigin={apiOrigin} settings={settings} theme={theme} setTheme={setTheme} onClose={() => setSettingsOpen(false)} refresh={refresh} setNotice={setNotice} initialError={errors.settings} />
       )}
     </div>
   );

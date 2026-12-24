@@ -59,10 +59,15 @@ class ActiveRequests:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope['type'] != 'http' or scope['path'] in LONG_LIVED:
+        if scope['type'] != 'http':
             return await self.app(scope, receive, send)
-        ActiveRequests.count += 1
+        counted = scope['path'] not in LONG_LIVED
+        ActiveRequests.count += counted
         try:
             await self.app(scope, receive, send)
         finally:
-            ActiveRequests.count -= 1
+            ActiveRequests.count -= counted
+            # Runs even if the client left before the response started.
+            finished = scope.get('state', {}).get('finished')
+            if finished:
+                finished()

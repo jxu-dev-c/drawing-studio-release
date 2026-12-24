@@ -184,7 +184,7 @@ test('Issue #7: Machine disconnect wording, High-RAM toggle, top navbar dedup & 
   assert.match(appJsx, /global-task-float/);
 
   const settingsJsx = fs.readFileSync(path.join(ROOT, 'web/src/pages/Settings.jsx'), 'utf8');
-  assert.match(settingsJsx, /本地 Coding Agent/);
+  assert.match(settingsJsx, /Agent \/ API 快速接入/);
 
   const animaFile = JSON.parse(fs.readFileSync(path.join(ROOT, 'workflows/anima-base.json'), 'utf8'));
   assert.equal(animaFile.id, 'anima-base');
