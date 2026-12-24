@@ -662,6 +662,14 @@ class Database:
                 ).fetchall()
             return [_with_preview_url(json.loads(r['summary_json'])) for r in rows]
 
+    def active_tasks(self):
+        """Restart and cleanup need full graphs only for live tasks."""
+        with self.lock, self.connect() as c:
+            return [json.loads(row['payload']) for row in c.execute(
+                "SELECT payload FROM records JOIN tasks_index USING(id) "
+                "WHERE kind='tasks' AND status IN ('queued', 'running')"
+            )]
+
     def active_task_count(self):
         with self.lock, self.connect() as c:
             return int(c.execute("SELECT COUNT(*) FROM tasks_index WHERE status IN ('queued', 'running')").fetchone()[0])

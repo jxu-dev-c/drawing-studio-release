@@ -4,7 +4,7 @@ import base64
 import copy
 import html
 import inspect
-import io
+import tempfile
 import json
 import logging
 import mimetypes
@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
+from .media import save_media
 from .database import Database
 from .auth import Auth, password_hash, password_hash_async
 from .gallery import Gallery, normalize_project_name, record_project
@@ -964,9 +965,13 @@ async def llm_idle_watchdog_tick(*, now=None):
 
 
 async def idle_watchdog():
+    next_cleanup = 0
     while True:
         try:
             await asyncio.sleep(30)
+            if os.environ.get('DRAWING_SERVICE_CONFIG') and time.monotonic() >= next_cleanup:
+                next_cleanup = time.monotonic() + 300
+                await asyncio.to_thread(gallery.trim_private_cache)
             await idle_watchdog_tick()
             await llm_idle_watchdog_tick()
         except asyncio.CancelledError:
@@ -1586,27 +1591,35 @@ async def cancel_task(task_id: str):
 
 @app.post('/api/uploads')
 async def upload_image(file: UploadFile = File(...)):
-    content = await file.read()
     suffix = Path(file.filename or '').suffix.lower()
-    is_video_file = suffix in {'.mp4', '.webm', '.mov', '.mkv'} or (file.content_type or '').startswith('video/')
+    video_suffixes = {'.mp4', '.webm', '.mov', '.mkv'}
+    is_video_file = suffix in video_suffixes or (file.content_type or '').startswith('video/')
     if is_video_file:
-        if not content:
+        if file.size == 0:
             raise HTTPException(400, '视频文件为空')
-        if suffix not in {'.mp4', '.webm', '.mov', '.mkv'}:
+        if suffix not in video_suffixes:
             suffix = '.mp4'
     else:
         from PIL import Image
+        def verify_image():
+            with Image.open(file.file) as image:
+                image.verify()
+                return Image.MIME.get(image.format)
         try:
-            Image.open(io.BytesIO(content)).verify()
+            mime = await asyncio.to_thread(verify_image)
         except Exception:
-            raise HTTPException(400, '无法读取图片')
-        if not suffix:
-            suffix = '.png'
+            raise HTTPException(400, '无法读取图片') from None
+        if not mime or mimetypes.guess_type('image' + suffix)[0] != mime:
+            suffix = mimetypes.guess_extension(mime or '') or '.png'
     folder = DATA / 'uploads'
     folder.mkdir(exist_ok=True)
     filename = uuid.uuid4().hex + suffix
     path = folder / filename
-    path.write_bytes(content)
+    try:
+        await asyncio.to_thread(save_media, file.file, path)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
     return {'id': filename, 'path': filename, 'url': '/api/uploads/' + filename, 'media_type': 'video' if is_video_file else 'image'}
 
 
@@ -1615,7 +1628,7 @@ async def uploaded_file(filename: str):
     path = DATA / 'uploads' / Path(filename).name
     if not path.is_file():
         raise HTTPException(404, '图片不存在')
-    return FileResponse(path)
+    return FileResponse(path, headers={'Cache-Control': 'private, no-store'})
 
 
 @app.get('/api/gallery')
@@ -1699,7 +1712,7 @@ async def import_image(request: Request):
             params['project'] = project_name
         else:
             params.pop('project', None)
-    return await gallery.archive('import', await file.read(), file.filename, params, project=project_name)
+    return await gallery.archive('import', file.file, file.filename, params, project=project_name)
 
 
 @app.post('/api/gallery/batch')
@@ -1708,15 +1721,29 @@ async def gallery_batch(request: Request):
     ids = body.get('ids', [])
     action = body.get('action')
     if action == 'download':
-        output = io.BytesIO()
-        with zipfile.ZipFile(output, 'w', zipfile.ZIP_STORED) as z:
-            for image_id in ids:
-                row = db.get('gallery', image_id)
-                if row:
-                    path = await image_path(row)
-                    z.write(path, row['filename'])
-                    z.writestr(image_id + '.json', json.dumps(row.get('params') or {}, ensure_ascii=False))
-        return Response(output.getvalue(), media_type='application/zip', headers={'Content-Disposition': 'attachment; filename="drawing-studio.zip"'})
+        output = tempfile.TemporaryFile()
+        try:
+            with zipfile.ZipFile(output, 'w', zipfile.ZIP_STORED) as z:
+                for image_id in ids:
+                    row = db.get('gallery', image_id)
+                    if row:
+                        path = await image_path(row)
+                        await asyncio.to_thread(z.write, path, row['filename'])
+                        z.writestr(image_id + '.json', json.dumps(row.get('params') or {}, ensure_ascii=False))
+            size = output.tell()
+            output.seek(0)
+        except BaseException:
+            output.close()
+            raise
+
+        async def chunks():
+            with output:
+                while chunk := await asyncio.to_thread(output.read, 1024 * 1024):
+                    yield chunk
+
+        return StreamingResponse(chunks(), media_type='application/zip', headers={
+            'Content-Disposition': 'attachment; filename="drawing-studio.zip"', 'Content-Length': str(size),
+        })
     if action in {'project', 'album'}:
         target_project = normalize_project_name(body.get('value', ''))
         for image_id in ids:
@@ -1751,15 +1778,10 @@ async def concat_gallery_videos(request: Request):
         if row.get('media_type') != 'video':
             raise HTTPException(400, f'作品 {video_id} 不是视频，无法拼接')
         rows.append(row)
-        paths.append(await image_path(row))
+        paths.append(await image_path(row, trim=False))
     tmp_dir = DATA / 'uploads'
     tmp_dir.mkdir(exist_ok=True)
     tmp_out = tmp_dir / f'concat-{uuid.uuid4().hex}.mp4'
-    try:
-        await asyncio.to_thread(gallery.concat_videos, paths, tmp_out, trim, crf)
-        content = await asyncio.to_thread(tmp_out.read_bytes)
-    finally:
-        tmp_out.unlink(missing_ok=True)
     first_params = rows[0].get('params') or {}
     if 'project' in body or 'album' in body:
         project_name = normalize_project_name(body.get('project') if 'project' in body else body.get('album'))
@@ -1777,7 +1799,13 @@ async def concat_gallery_videos(request: Request):
     }
     if project_name:
         metadata['project'] = project_name
-    return await gallery.archive('concat', content, f'concat-{len(rows)}clips.mp4', metadata, parent_id=ids[0], project=project_name)
+    try:
+        await asyncio.to_thread(gallery.concat_videos, paths, tmp_out, trim, crf)
+        return await gallery.archive('concat', tmp_out, tmp_out.name, metadata, parent_id=ids[0], project=project_name)
+    finally:
+        tmp_out.unlink(missing_ok=True)
+        if gallery.should_prune_local():
+            gallery._schedule_trim()
 
 
 MEDIA_CACHE_HEADERS = {'Cache-Control': 'private, max-age=31536000, immutable'}

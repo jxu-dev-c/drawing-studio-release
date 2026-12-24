@@ -13,6 +13,8 @@ import uuid
 from pathlib import PurePosixPath
 from urllib.parse import urlencode, urlsplit
 
+from starlette.websockets import WebSocketDisconnect
+
 from .runtime import AdapterError
 from .drive import file_id, KINDS
 
@@ -39,6 +41,34 @@ _r = _requests.request(_d['method'], _u, params=_d.get('params'), json=_d.get('j
 print('DRAWING_RESULT:' + _json.dumps({'status': _r.status_code,
     'headers': {k:v for k,v in _r.headers.items() if k.lower() in ('content-type','content-disposition','cache-control','etag','last-modified','location')},
     'body': _b64.b64encode(_r.content).decode()}))
+'''
+
+# The Colab kernel and both Comfy workers share the same input/output directories.
+# Bound each Jupyter message: encoding a whole video as nested base64 copies it several times.
+MEDIA_CHUNK = 2 * 1024 * 1024
+MEDIA_CODE = '''
+import base64 as _b64, json as _json
+from pathlib import Path as _Path
+_d = _json.loads(_b64.b64decode(PAYLOAD))
+_write = 'data' in _d
+_root = (_Path(_d['root']) / ('input' if _write else 'output')).resolve()
+_file = (_root / _d['name']).resolve()
+if _root not in _file.parents:
+    raise ValueError('Invalid media path')
+if _write:
+    if _file.parent != _root or not _file.name.startswith('drawing-'):
+        raise ValueError('Invalid input')
+    with _file.open('r+b' if _d['offset'] else 'wb') as _out:
+        if _out.seek(0, 2) != _d['offset']:
+            raise ValueError('Input length changed')
+        _out.write(_b64.b64decode(_d['data']))
+    _result = {'size': _file.stat().st_size}
+else:
+    with _file.open('rb') as _src:
+        _src.seek(_d['offset'])
+        _result = {'size': _file.stat().st_size, 'data': _b64.b64encode(_src.read(_d['length'])).decode()}
+print('DRAWING_RESULT:' + _json.dumps(_result))
+del _result, _d
 '''
 
 WS_INIT = '''
@@ -667,6 +697,35 @@ class Comfy:
             raise AdapterError('ComfyUI代理路径无效')
         return path.lstrip('/')
 
+    async def upload_input(self, source, name):
+        offset = 0
+        with source.open('rb') as stream:
+            while chunk := await asyncio.to_thread(stream.read, MEDIA_CHUNK):
+                result = await self._run(MEDIA_CODE, {
+                    'root': COMFY, 'name': name, 'offset': offset, 'data': base64.b64encode(chunk).decode(),
+                })
+                offset += len(chunk)
+                if result['size'] != offset:
+                    raise AdapterError('GPU 输入素材长度不符')
+        if not offset:
+            raise AdapterError('输入素材为空')
+        return {'name': name}
+
+    async def download_output(self, image, stream):
+        name = str(PurePosixPath(image.get('subfolder') or '') / image['filename'])
+        size = None
+        while size is None or stream.tell() < size:
+            result = await self._run(MEDIA_CODE, {
+                'root': COMFY, 'name': name, 'offset': stream.tell(), 'length': MEDIA_CHUNK,
+            })
+            if size is None:
+                size = result['size']
+            chunk = base64.b64decode(result['data'], validate=True)
+            if size != result['size'] or not chunk or len(chunk) != min(MEDIA_CHUNK, size - stream.tell()):
+                raise AdapterError('GPU 输出素材长度不符')
+            await asyncio.to_thread(stream.write, chunk)
+        stream.seek(0)
+
     async def raw_request(self, method, path, json=None, data=None, params=None, headers=None, timeout=120, files=None, port=8188):
         headers = dict(headers or {})
         if files:
@@ -860,6 +919,8 @@ class Comfy:
                 if result.get('closed'):
                     break
                 await asyncio.sleep(.3)
+        except WebSocketDisconnect:
+            pass
         finally:
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)
@@ -869,7 +930,7 @@ class Comfy:
                 pass
             try:
                 await ws.close()
-            except RuntimeError:
+            except (RuntimeError, WebSocketDisconnect):
                 pass
 
     def model_path(self, row):

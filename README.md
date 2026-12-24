@@ -15,6 +15,8 @@
 
 [核心理念](#设计理念) · [6 大工作台](#6-大工作台) · [界面预览](#界面预览) · [快速部署](#快速部署) · [算力与性能参考](#算力与性能参考) · [系统架构](#系统架构) · [API 与 CLI](#api-与-cli-使用示例)
 
+[Cloudflare 与家用 Mac 部署及备份](./docs/HOME_MAC.md)
+
 <br />
 
 <a href="https://tizenrya.github.io/drawing-studio-release/">

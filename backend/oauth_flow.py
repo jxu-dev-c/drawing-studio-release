@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import time
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
@@ -181,6 +182,10 @@ class OAuthFlowManager:
         prefix = 'DRAWING_' + purpose.upper()
         cid = os.environ.get(prefix + '_CLIENT_ID', '').strip()
         secret = os.environ.get(prefix + '_CLIENT_SECRET', '').strip()
+        client_file = os.environ.get('DRAWING_GOOGLE_CLIENT_FILE')
+        if not cid and client_file:
+            config = parse_client_config(Path(client_file).read_text(encoding='utf-8'))
+            return config['client_id'], config['client_secret']
         return cid, secret
 
     def _prune_flows(self):
@@ -293,7 +298,7 @@ class OAuthFlowManager:
         aid = self._resolve_account_id(purpose, account_id)
         oauth = self._oauth(purpose, account_id=aid)
         rec = self._read_record(purpose, account_id=aid) or {}
-        env_cid, _ = self._env_client(purpose)
+        env_cid, env_secret = self._env_client(purpose)
         client_id = str(rec.get('client_id') or '').strip()
         has_refresh = bool(str(rec.get('refresh_token') or '').strip())
         expires_at = rec.get('expires_at')
@@ -310,7 +315,7 @@ class OAuthFlowManager:
             'configured': bool(oauth.path.is_file() and client_id and has_refresh),
             'has_client_id': bool(client_id or env_cid),
             'client_id_preview': mask_client_id(client_id or env_cid),
-            'has_client_secret': bool(rec.get('client_secret')),
+            'has_client_secret': bool(rec.get('client_secret') or env_secret),
             'has_refresh_token': has_refresh,
             'account_email': str(rec.get('account_email') or ''),
             'scopes': scopes,

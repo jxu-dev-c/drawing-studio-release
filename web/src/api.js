@@ -1,3 +1,4 @@
+import { serviceError } from './connection';
 export const IS_DEMO = __DEMO_MODE__;
 export const resetDemo = async () => {
   if (__DEMO_MODE__) {
@@ -17,11 +18,12 @@ export async function api(path, options = {}) {
   try {
   let response;
   try { response = await fetch(path, {credentials:'include',...(controller?{signal:controller.signal}:{}),...options,headers:{...(options.body && !(options.body instanceof FormData) ? {'Content-Type':'application/json'} : {}),...options.headers}}); }
-  catch { throw new Error('无法连接后端，请检查网络与服务状态。'); }
+  catch { throw new Error(serviceError(0)); }
   const isJson = response.headers.get('content-type')?.includes('application/json');
   const data = response.status === 204 ? null : isJson ? await response.json() : await response.text();
   if (!response.ok) {
     if (response.status === 401) window.dispatchEvent(new Event('studio:unauthorized'));
+    if (!isJson && serviceError(response.status)) throw new Error(serviceError(response.status));
     const detail = data?.detail ?? data?.error?.message ?? data?.message;
     throw new Error(typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : `请求失败（HTTP ${response.status}）${typeof data==='string' && data.length<200 ? '：'+data : ''}`);
   }

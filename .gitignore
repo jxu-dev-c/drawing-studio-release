@@ -21,3 +21,11 @@ android/app/src/main/assets/studio/
 *.jks
 *.keystore
 keystore.env
+
+# Cloudflare development state and generated deployment config
+.cloudflare/
+.wrangler/
+*.agekey
+*.age
+*.token
+rclone.conf

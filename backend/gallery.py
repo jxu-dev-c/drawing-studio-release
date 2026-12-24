@@ -13,6 +13,7 @@ from pathlib import Path
 from PIL import Image
 
 from .database import gallery_summary, resolve_record_project
+from .media import run_video, save_media
 
 UNASSIGNED_PROJECT = '__none__'
 MEDIA_SUFFIXES = {'.png', '.jpg', '.jpeg', '.webp', '.mp4', '.webm'}
@@ -132,7 +133,7 @@ class Gallery:
         tmp_thumb = thumbnail.with_name(f'.{thumbnail.name}.{uuid.uuid4().hex[:8]}.tmp')
         tmp_prev = preview.with_name(f'.{preview.name}.{uuid.uuid4().hex[:8]}.tmp')
         try:
-            with Image.open(io.BytesIO(source_bytes)) as image:
+            with Image.open(source_bytes if isinstance(source_bytes, Path) else io.BytesIO(source_bytes)) as image:
                 width, height = image.size
                 thumb_img = image.convert('RGB')
                 thumb_img.thumbnail((512, 768))
@@ -169,14 +170,14 @@ class Gallery:
         destination = self.root / 'images' / (image_id + suffix)
         thumbnail = self.root / 'thumbnails' / (image_id + '.webp')
         preview = self.root / 'previews' / (image_id + '.webp')
-        await asyncio.to_thread(destination.write_bytes, content)
         duration = None
         try:
+            await asyncio.to_thread(save_media, content, destination)
             if video:
                 await asyncio.to_thread(self.conform_output_fps, destination, params_copy)
                 width, height, duration = await asyncio.to_thread(self.video_preview, destination, thumbnail)
             else:
-                width, height = await asyncio.to_thread(self.image_derivatives, content, thumbnail, preview)
+                width, height = await asyncio.to_thread(self.image_derivatives, destination, thumbnail, preview)
         except Exception:
             destination.unlink(missing_ok=True)
             thumbnail.unlink(missing_ok=True)
@@ -212,7 +213,7 @@ class Gallery:
         source = Path(source)
         tmp = source.with_name(source.stem + ".fps60" + source.suffix)
         try:
-            subprocess.run(
+            run_video(
                 ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(source),
                  "-filter:v", "fps=60", "-c:v", "libx264", "-crf", str(crf), "-preset", "medium",
                  "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(tmp)],
@@ -235,18 +236,18 @@ class Gallery:
             raise ValueError('position 只支持 first 或 last')
         try:
             if position == 'first':
-                subprocess.run(
+                run_video(
                     ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', str(source), '-frames:v', '1', str(destination)],
                     capture_output=True, timeout=60, check=True,
                 )
             else:
-                res = subprocess.run(
+                res = run_video(
                     ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-sseof', '-0.5', '-i', str(source),
                      '-update', '1', '-q:v', '1', str(destination)],
                     capture_output=True, timeout=60,
                 )
                 if res.returncode != 0 or not destination.is_file() or destination.stat().st_size == 0:
-                    subprocess.run(
+                    run_video(
                         ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', str(source),
                          '-update', '1', '-q:v', '1', str(destination)],
                         capture_output=True, timeout=120, check=True,
@@ -271,7 +272,7 @@ class Gallery:
 
     @staticmethod
     def _probe_video(source):
-        probe = subprocess.run(
+        probe = run_video(
             ['ffprobe', '-v', 'error', '-show_entries',
              'stream=codec_type,width,height,r_frame_rate:format=duration', '-of', 'json', str(source)],
             capture_output=True, text=True, timeout=30, check=True,
@@ -347,7 +348,7 @@ class Gallery:
             cmd += ['-filter_complex', ';'.join(filters)] + maps + [
                 '-c:v', 'libx264', '-crf', str(crf), '-preset', 'medium', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(destination),
             ]
-            subprocess.run(cmd, capture_output=True, timeout=600, check=True)
+            run_video(cmd, capture_output=True, timeout=600, check=True)
             return destination
         except FileNotFoundError as exc:
             destination.unlink(missing_ok=True)
@@ -363,14 +364,19 @@ class Gallery:
         thumbnail.parent.mkdir(parents=True, exist_ok=True)
         tmp = thumbnail.with_name(f'{thumbnail.stem}.{uuid.uuid4().hex[:8]}.tmp.webp')
         try:
-            probe = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
+            probe = run_video(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
                                     '-show_entries', 'stream=width,height:format=duration', '-of', 'json', str(source)],
                                    capture_output=True, text=True, timeout=30, check=True)
             info = json.loads(probe.stdout)
             stream = info['streams'][0]
-            subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', str(source),
-                            '-frames:v', '1', '-vf', "scale=w='min(512,iw)':h='min(768,ih)':force_original_aspect_ratio=decrease",
-                            str(tmp)], capture_output=True, timeout=60, check=True)
+            # Homebrew's default ffmpeg may lack libwebp. Only pipe one scaled frame.
+            frame = run_video([
+                'ffmpeg', '-v', 'error', '-nostdin', '-i', str(source), '-frames:v', '1',
+                '-vf', "scale=w='min(512,iw)':h='min(768,ih)':force_original_aspect_ratio=decrease",
+                '-f', 'image2pipe', '-c:v', 'png', 'pipe:1',
+            ], capture_output=True, timeout=60, check=True)
+            with Image.open(io.BytesIO(frame.stdout)) as image:
+                image.save(tmp, 'WEBP', quality=85)
             tmp.replace(thumbnail)
             return int(stream['width']), int(stream['height']), float(info.get('format', {}).get('duration') or 0)
         except FileNotFoundError as exc:
@@ -393,7 +399,7 @@ class Gallery:
                     tmp.unlink(missing_ok=True)
             tmp.unlink(missing_ok=True)
             raise RuntimeError('视频归档需要 ffmpeg 与 ffprobe，请安装后重试') from exc
-        except (subprocess.SubprocessError, ValueError, KeyError, IndexError) as exc:
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError) as exc:
             tmp.unlink(missing_ok=True)
             raise RuntimeError('视频读取或缩略图生成失败，请检查输出文件') from exc
 
@@ -457,6 +463,33 @@ class Gallery:
             return saved
         except Exception as exc:
             return self.db.save('gallery', {'id': latest['id'], 'archive_status': 'retry', 'archive_error': str(exc)})
+
+    def trim_private_cache(self, *, upload_limit=LOCAL_CACHE_MAX_BYTES):
+        """Service-only housekeeping. Never evict the only copy of an output."""
+        self.trim_local_cache()
+        self.trim_preview_cache()
+        uploads = self.root / 'uploads'
+        if not uploads.is_dir():
+            return
+        active = self.db.active_tasks()
+        in_use = {
+            Path(name).name for task in active for node in (task.get('prompt') or {}).values()
+            for name in (node.get('inputs') or {}).values() if isinstance(name, str)
+        }
+        files = []
+        for path in uploads.iterdir():
+            if not path.is_symlink() and path.is_file() and path.name not in in_use:
+                stat = path.stat()
+                files.append((stat.st_mtime, path, stat.st_size))
+        total = sum(size for _, _, size in files)
+        now = time.time()
+        for modified, path, size in sorted(files):
+            # Allow uploads still being written and recently selected form inputs to settle.
+            if modified > now - 300 or (total <= upload_limit and modified > now - 86400):
+                break
+            path.unlink(missing_ok=True)
+            self.db.delete('uploads', path.name)
+            total -= size
 
     def trim_local_cache(self, max_bytes=LOCAL_CACHE_MAX_BYTES, exclude_id=None):
         images_dir = self.root / 'images'

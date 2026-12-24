@@ -393,7 +393,7 @@ class OAuth:
                 private_json(target, c)
                 return c['access_token']
             except httpx.HTTPError:
-                raise AdapterError(f'{self.purpose}授权服务器连接失败') from None
+                raise TunnelRequestError(f'{self.purpose}授权服务器连接失败', kind='network') from None
 
 
 class Runtime:
@@ -480,7 +480,7 @@ class Runtime:
         h = self.handle
         return {**{k: h.get(k) for k in (
                     'state', 'gpu', 'mode', 'endpoint', 'started_at', 'ready_at', 'stopped_at',
-                    'stop_reason', 'stop_trigger', 'disconnected_at', 'error', 'actual_gpu',
+                    'stop_reason', 'stop_trigger', 'disconnected_at', 'reconnecting', 'error', 'actual_gpu',
                     'memory_used', 'memory_total', 'message', 'gpu_strategy', 'candidate_gpus',
                     'min_vram_gb', 'retry_attempt', 'retry_max', 'retry_interval',
                     'next_retry_at', 'current_target_gpu', 'high_ram',
@@ -502,13 +502,14 @@ class Runtime:
                     pass
         return self.oauth.active_account_id
 
-    def _mark_disconnected(self, reason):
+    def _mark_disconnected(self, reason, *, reconnecting=False):
         disconnected_at = self.handle.get('disconnected_at') or time.time()
         changed = self.handle.get('state') != 'disconnected' or self.handle.get('error') != reason
         if changed and self.cu_ledger is not None:
             self.cu_ledger.end_session(self.scope, reason='disconnected', ended_at=disconnected_at)
         self._save(
             state='disconnected',
+            reconnecting=reconnecting,
             error=reason,
             message=reason,
             memory_used=None,
@@ -1089,6 +1090,7 @@ class Runtime:
                                     'error': None if health.get('ok') else 'ComfyUI不可用，可重启进程',
                                     'message': 'ComfyUI已就绪' if health.get('ok') else 'ComfyUI不可用，可重启进程',
                                     'disconnected_at': None,
+                                    'reconnecting': False,
                                 }
                                 if health.get('ok') and (self.handle.get('state') != 'ready' or not self.handle.get('ready_at')):
                                     recovered_at = float(self.handle.get('ready_at') or self.touch_activity(persist=False))
@@ -1107,10 +1109,13 @@ class Runtime:
                                 if self.handle.get('state') == 'ready' and self._health_failures < 2:
                                     self._health_checked = time.monotonic() - 20
                                 else:
-                                    if self._mark_disconnected('Jupyter控制通道不可达'):
+                                    if self._mark_disconnected('Jupyter控制通道不可达', reconnecting=True):
                                         await self._event('disconnected', 'Jupyter控制通道不可达')
                 except AdapterError as exc:
-                    if self._mark_disconnected(str(exc)):
+                    transient = isinstance(exc, TunnelRequestError) and (
+                        exc.kind == 'network' or (exc.status_code or 0) >= 500
+                    )
+                    if self._mark_disconnected(str(exc), reconnecting=transient):
                         await self._event('disconnected', str(exc))
         aid = self._effective_account_id()
         same_quota_account = self._quota is not None and (self._quota.get('account_id') in (None, aid))

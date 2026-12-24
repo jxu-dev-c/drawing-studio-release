@@ -36,6 +36,7 @@ import math
 import mimetypes
 from pathlib import Path
 import time
+import tempfile
 import uuid
 from urllib.parse import urlencode
 
@@ -43,6 +44,7 @@ from .database import task_summary, slim_task_result
 from .runtime import AdapterError
 from .workflows import WorkflowError, now, adapt_seedvr2, adapt_save_video, MODEL_LOADERS, combo_choices
 from .gallery import normalize_project_name, record_project
+from .media import run_video
 
 log = logging.getLogger(__name__)
 TERMINAL = {"completed", "failed", "cancelled"}
@@ -311,7 +313,8 @@ class Tasks:
         self._stopping = False
         async with self._cond:
             self.pending_ids = []
-            for row in sorted(self.db.list("tasks"), key=lambda r: r.get("created_at", "")):
+            rows = self.db.active_tasks() if hasattr(self.db, "active_tasks") else self.db.list("tasks")
+            for row in sorted(rows, key=lambda r: r.get("created_at", "")):
                 if row.get("status") == "queued":
                     self.pending_ids.append(row["id"])
                 elif row.get("status") == "running":
@@ -496,8 +499,15 @@ class Tasks:
                     self.cancelled.discard(ident)
                     self._cond.notify_all()
 
-    async def _ready(self):
+    async def _ready(self, ident):
+        # A transient outage is not a confirmed release. Keep the durable row queued
+        # or resume the existing prompt, never allocate a replacement or resubmit.
         status = await self.runtime.status()
+        while status.get("state") == "disconnected" and status.get("reconnecting") and status.get("endpoint"):
+            self._check_cancel(ident)
+            await asyncio.sleep(3)
+            status = await self.runtime.status()
+        self._check_cancel(ident)
         if status.get("state", status.get("status")) != "ready":
             raise RuntimeError("GPU/ComfyUI 未就绪，请先开机: " + str(status.get("error") or status.get("state") or status.get("status")))
         return status
@@ -660,14 +670,12 @@ class Tasks:
         return self.db.get("tasks", row["id"]) or row
 
     @staticmethod
-    def _read_video_for_h3(local: Path, is_h3_continue: bool) -> bytes:
-        """Read video bytes; if H3 continue source is not 24fps (e.g. 48/60fps RIFE), conform to 24fps."""
+    def _prepare_video_for_h3(local: Path, is_h3_continue: bool) -> Path:
+        """Return the original path or a temporary 24 fps input for H3 continuation."""
         if not is_h3_continue:
-            return local.read_bytes()
-        import subprocess
-        import tempfile
+            return local
         try:
-            probe = subprocess.run(
+            probe = run_video(
                 ["ffprobe", "-v", "error", "-select_streams", "v:0",
                  "-show_entries", "stream=r_frame_rate", "-of", "default=nk=1:nw=1", str(local)],
                 capture_output=True, text=True, timeout=15, check=True,
@@ -679,25 +687,24 @@ class Tasks:
             else:
                 fps = float(rate)
         except Exception:
-            return local.read_bytes()
+            return local
         if abs(fps - 24.0) <= 0.05:
-            return local.read_bytes()
+            return local
         tmp_path = None
         try:
             with tempfile.NamedTemporaryFile(prefix="h3-24fps-", suffix=".mp4", delete=False) as tf:
                 tmp_path = Path(tf.name)
-            subprocess.run(
+            run_video(
                 ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(local),
                  "-vf", "fps=24", "-c:v", "libx264", "-crf", "14", "-preset", "veryfast",
                  "-c:a", "copy", "-movflags", "+faststart", str(tmp_path)],
                 capture_output=True, timeout=300, check=True,
             )
-            return tmp_path.read_bytes()
+            return tmp_path
         except Exception:
-            return local.read_bytes()
-        finally:
             if tmp_path:
                 tmp_path.unlink(missing_ok=True)
+            return local
 
     async def _upload_inputs(self, row, port=8188):
         prompt = copy.deepcopy(row["prompt"])
@@ -743,13 +750,18 @@ class Tasks:
             if not local.is_file():
                 # The caller may supply a filename already present in Comfy input.
                 continue
-            if cls == "LoadVideo":
-                content = await asyncio.to_thread(self._read_video_for_h3, local, is_h3_continue)
-            else:
-                content = await asyncio.to_thread(local.read_bytes)
-            remote_name = f"drawing-{row['id']}-{local.name}"
-            default_mime = "video/mp4" if cls == "LoadVideo" else "image/png"
-            response = await self._comfy_req(port, "POST", "/upload/image", data={"type": "input", "overwrite": "true"}, files={"image": (remote_name, content, mimetypes.guess_type(local.name)[0] or default_mime)})
+            prepared = await asyncio.to_thread(self._prepare_video_for_h3, local, is_h3_continue) if cls == "LoadVideo" else local
+            try:
+                remote_name = f"drawing-{row['id']}-{local.name}"
+                if hasattr(self.comfy, 'upload_input') and prepared.stat().st_size > 2 * 1024 * 1024:
+                    response = await self.comfy.upload_input(prepared, remote_name)
+                else:
+                    content = await asyncio.to_thread(prepared.read_bytes)
+                    default_mime = "video/mp4" if cls == "LoadVideo" else "image/png"
+                    response = await self._comfy_req(port, "POST", "/upload/image", data={"type": "input", "overwrite": "true"}, files={"image": (remote_name, content, mimetypes.guess_type(local.name)[0] or default_mime)})
+            finally:
+                if prepared != local:
+                    prepared.unlink(missing_ok=True)
             if not isinstance(response, dict) or not response.get("name"):
                 raise RuntimeError("ComfyUI 上传输入素材未返回文件名")
             uploaded = "/".join(filter(None, (response.get("subfolder", ""), response["name"])))
@@ -869,7 +881,7 @@ class Tasks:
     async def _execute_subscribed(self, row, port=8188):
         ident = row["id"]
         self._check_cancel(ident)
-        status = await self._ready()
+        status = await self._ready(ident)
         instance = self._instance(status)
         if row.get("instance_id") and instance and row["instance_id"] != instance:
             raise RuntimeError("GPU 实例已更换，原任务中断；请重试")
@@ -1044,6 +1056,13 @@ class Tasks:
                         st = await self.runtime.status()
                     except Exception:
                         st = {}
+                    if st.get("state") == "disconnected" and st.get("reconnecting"):
+                        resumed = await self._ready(ident)
+                        if row.get('instance_id') and self._instance(resumed) != row['instance_id']:
+                            raise RuntimeError("GPU 实例已更换，原任务中断；请重试")
+                        poll_failures = 0
+                        first_failure_at = None
+                        continue
                     if st.get("state", st.get("status")) in {"off", "disconnected", "error"}:
                         raise RuntimeError("GPU 运行时连接中断，任务无法继续追踪；请检查机器状态后重试") from exc
                 if poll_failures >= 6 or (time.monotonic() - first_failure_at) >= 120:
@@ -1117,9 +1136,6 @@ class Tasks:
             key = node_id + ":" + json.dumps(image, sort_keys=True)
             if key in archived:
                 continue
-            content = await self._comfy_req(port, "GET", "/view?" + urlencode({k: image[k] for k in ("filename", "subfolder", "type") if k in image}))
-            if not isinstance(content, bytes):
-                raise RuntimeError("ComfyUI /view 未返回图片二进制")
             metadata = copy.deepcopy(row["params"])
             metadata.update(api_workflow=row.get("submitted_prompt", row["prompt"]), workflow_hash=row.get("submitted_workflow_hash", row.get("workflow_hash")), comfy_prompt_id=row["prompt_id"])
             parent_id = row['params'].get('parent_id') or row['params'].get('image_id')
@@ -1131,7 +1147,15 @@ class Tasks:
             metadata.update(comfy_output_node=node_id)
             if parent_id:
                 metadata['parent_id'] = parent_id
-            result = await self.gallery.archive(row['id'], content, image['filename'], metadata, parent_id=parent_id)
+            if hasattr(self.comfy, 'download_output') and Path(image['filename']).suffix.lower() in {'.mp4', '.webm'}:
+                with tempfile.TemporaryFile() as stream:
+                    await self.comfy.download_output(image, stream)
+                    result = await self.gallery.archive(row['id'], stream, image['filename'], metadata, parent_id=parent_id)
+            else:
+                content = await self._comfy_req(port, "GET", "/view?" + urlencode({k: image[k] for k in ("filename", "subfolder", "type") if k in image}))
+                if not isinstance(content, bytes):
+                    raise RuntimeError("ComfyUI /view 未返回图片二进制")
+                result = await self.gallery.archive(row['id'], content, image['filename'], metadata, parent_id=parent_id)
             result = slim_task_result({**result, "comfy_output_key": key})
             results.append(result)
             row = await self._save(row, results=results)

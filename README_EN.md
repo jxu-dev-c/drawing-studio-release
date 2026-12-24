@@ -15,6 +15,8 @@
 
 [Architecture & Philosophy](#design-philosophy) · [6 Workbenches](#6-workbenches) · [UI Gallery](#ui-gallery) · [Quick Start](#quick-start) · [GPU Benchmarks](#gpu-performance--cu-reference) · [API & CLI](#api--cli-examples)
 
+[Cloudflare and home Mac deployment and recovery (Chinese)](./docs/HOME_MAC.md)
+
 <br />
 
 <a href="https://tizenrya.github.io/drawing-studio-release/">

@@ -1,0 +1,4 @@
+-r requirements.txt
+# Offline tests also run the requests-based Colab sync worker locally.
+requests>=2.32,<3
+pytest>=8,<10
