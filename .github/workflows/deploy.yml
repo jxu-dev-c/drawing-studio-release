@@ -14,42 +14,13 @@ concurrency:
 
 jobs:
   test:
+    # Also builds the web app and the backend. It has no secrets and cannot sign or publish.
     permissions:
       contents: read
     uses: ./.github/workflows/test.yml
 
-  build:
-    # Runs third-party build tools, so it has no secrets and cannot sign or publish.
-    permissions:
-      contents: read
-    runs-on: macos-15
-    timeout-minutes: 15
-    outputs:
-      number: ${{ steps.package.outputs.number }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
-      - run: brew list python@3.12 >/dev/null 2>&1 || brew install --quiet python@3.12
-      - id: package
-        run: |
-          DRAWING_BUILD_NUMBER="$(git rev-list --count HEAD)"
-          export DRAWING_BUILD_NUMBER
-          bash ops/macos/stage.sh "$RUNNER_TEMP/stage"
-          bash ops/macos/package.sh "$RUNNER_TEMP/stage" "$RUNNER_TEMP/release"
-          echo "number=$DRAWING_BUILD_NUMBER" >>"$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release
-          path: ${{ runner.temp }}/release
-          retention-days: 7
-
   release:
-    needs: [test, build]
+    needs: test
     permissions:
       contents: write
       id-token: write
@@ -59,7 +30,6 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: deploy-${{ needs.build.outputs.number }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -73,6 +43,8 @@ jobs:
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
+          [[ "$(jq -r .commit release/manifest.json)" == "$GITHUB_SHA" ]]
+          TAG="deploy-$(jq -er .number release/manifest.json)"
           if gh release view "$TAG" >/dev/null 2>&1; then echo "Already published"; exit 0; fi
           cp "$BUNDLE" release/manifest.sigstore.json
           gh release create "$TAG" release/manifest.json release/manifest.sigstore.json release/backend.tar.gz \
