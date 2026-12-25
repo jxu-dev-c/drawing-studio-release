@@ -8,9 +8,7 @@
 
 [简体中文](./README.md) · **English**
 
-[![Releases](https://img.shields.io/github/v/release/TizenryA/drawing-studio-release?style=flat-square&color=6366f1&label=Release)](https://github.com/TizenryA/drawing-studio-release/releases)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg?style=flat-square)](./LICENSE)
-[![Live Preview](https://img.shields.io/badge/Demo-Interactive_Web_Preview-0ea5e9.svg?style=flat-square)](https://tizenrya.github.io/drawing-studio-release/)
 [![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-10b981.svg?style=flat-square)](#quick-start)
 
 [Architecture & Philosophy](#design-philosophy) · [6 Workbenches](#6-workbenches) · [UI Gallery](#ui-gallery) · [Quick Start](#quick-start) · [GPU Benchmarks](#gpu-performance--cu-reference) · [API & CLI](#api--cli-examples)
@@ -19,11 +17,7 @@
 
 <br />
 
-<a href="https://tizenrya.github.io/drawing-studio-release/">
-  <img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio Draw Workbench (Dark Desktop)" width="100%" />
-</a>
-
-> **[Try the Live Interactive Frontend Demo (GitHub Pages)](https://tizenrya.github.io/drawing-studio-release/)** — 100% browser-simulated, **zero compute cost**. Explore all **6 workbenches**, **39 bundled workflows**, the **MOSS Visual Layout Editor**, **Drive Model Downloader**, and **LLM Studio**.
+<img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio Draw Workbench (Dark Desktop)" width="100%" />
 
 </div>
 
@@ -130,7 +124,7 @@
 
 | Platform | Recommended Method | Notes |
 | :--- | :--- | :--- |
-| **Android APK** | Install Release `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + 39 workflows, zero Termux setup needed |
+| **Android APK** | Install the [upstream release](https://github.com/TizenryA/drawing-studio-release/releases) `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + 39 workflows, zero Termux setup needed |
 | **Windows 10/11** | Double-click [ops/start-windows.bat](./ops/start-windows.bat) | Auto-creates `.venv`, installs deps, merges `NO_PROXY`, manages foreground `uvicorn` & opens browser |
 | **macOS** | Double-click [ops/start-macos.command](./ops/start-macos.command) | Auto-detects Python 3.10+, sets up `.venv`, launches local UI |
 | **Linux / Docker VPS** | `docker compose up -d --build` | Runs on `127.0.0.1:8790` with `data/` and `config/private/` mounts |
@@ -349,5 +343,7 @@ python3 -m unittest discover -s backend -t . -p "test_*.py" -v
 - **[LINUX DO](https://linux.do/)** — Sincere, friendly, united, and professional tech community
 - **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** — Modular diffusion inference node engine
 - **[OpenMOSS](https://github.com/OpenMOSS)** — Open MOSS Image generation ecosystem
+
+This repository is a self-hosted derivative of [TizenryA/drawing-studio-release](https://github.com/TizenryA/drawing-studio-release). Get the original packages, Android APK and live demo from upstream.
 
 Released under the **[GNU Affero General Public License v3.0 (AGPL-3.0)](./LICENSE)**. Modified versions distributed or exposed as a network service (Web / SaaS / API) must release corresponding complete source code under AGPL-3.0. See [LICENSE](./LICENSE) for details.

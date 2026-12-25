@@ -239,7 +239,7 @@ export function getLlmVramWarning({
   };
 }
 
-export function buildOpenAiSnippets({ origin = 'https://drawing.tizenty.xyz', basePath = '/api/llm/v1', modelAlias = 'qwen3.8-27b-uncensored' }) {
+export function buildOpenAiSnippets({ origin = 'https://studio.example.org', basePath = '/api/llm/v1', modelAlias = 'qwen3.8-27b-uncensored' }) {
   const cleanOrigin = String(origin || '').replace(/\/+$/, '');
   const cleanPath = String(basePath || '/api/llm/v1');
   const baseUrl = `${cleanOrigin}${cleanPath.startsWith('/') ? '' : '/'}${cleanPath}`;

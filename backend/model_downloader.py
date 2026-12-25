@@ -950,6 +950,9 @@ class DriveModelDownloader:
         self._persist()
         return {'ok': True, 'removed': 1}
 
+    def busy(self):
+        return any(not task.done() for task in self._tasks.values())
+
     async def shutdown(self):
         for ev in self._cancels.values():
             ev.set()

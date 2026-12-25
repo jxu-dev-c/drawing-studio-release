@@ -8,6 +8,10 @@ from pathlib import Path
 _video_slot = threading.Lock()
 
 
+def video_busy():
+    return _video_slot.locked()
+
+
 def run_video(command, **kwargs):
     """Called in a worker thread. Keep the slot until the child actually exits."""
     if command[0] == 'ffmpeg':

@@ -1,0 +1,90 @@
+# Pull requests run only this file. It has no secrets and a read-only token, including for forks.
+name: Test
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: web
+      - run: node --test web/src/*.test.js
+      - run: npm run build:demo
+        working-directory: web
+      - name: Build the site
+        run: DRAWING_BUILD_NUMBER="$(git rev-list --count HEAD)" npm run build
+        working-directory: web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: web/dist
+          retention-days: 7
+
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends ffmpeg
+      - name: Install the locked versions that will be deployed
+        run: |
+          uv venv --python 3.12
+          uv pip install --require-hashes --only-binary :all: -r requirements.lock
+          uv pip install -r requirements-test.txt
+      - run: .venv/bin/python -m pytest -q backend
+
+  mac:
+    # GitHub has few arm64 Macs and drops a job after 15 minutes in the queue, so everything
+    # that needs one shares a single job.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: brew install --quiet ffmpeg shellcheck python@3.12
+      - run: shellcheck ops/macos/*.sh
+      - name: Install the locked versions that will be deployed
+        run: |
+          uv venv --python /opt/homebrew/bin/python3.12
+          uv pip install --require-hashes --only-binary :all: -r requirements.lock
+          uv pip install -r requirements-test.txt
+      - run: .venv/bin/python -m pytest -q backend
+      - name: Build the backend for the Mac
+        run: |
+          DRAWING_BUILD_NUMBER="$(git rev-list --count HEAD)" bash ops/macos/stage.sh "$RUNNER_TEMP/stage"
+          bash ops/macos/package.sh "$RUNNER_TEMP/stage" "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          retention-days: 7
+      - name: Install, update and roll back the real services
+        run: bash ops/macos/test_service.sh

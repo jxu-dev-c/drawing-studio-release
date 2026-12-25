@@ -9,15 +9,16 @@
 3. 在该主机启用 HTTPS、WebSockets，动态路径设置为绕过缓存。不要设置 Cache Everything。用无痕窗口验证媒体在退出后无法读取。避免在 URL、日志和截图中暴露令牌、邮箱、真实域名或 OAuth 授权码。
 4. 将 Google Web 客户端登记的隐私页设为 `https://<host>/privacy`，回调为同一主机下的 `/api/oauth/colab/callback` 和 `/api/oauth/drive/callback`。发布 OAuth 应用以免使用测试期短效授权。凭据单独传输。
 
-在开发机的干净工作树中构建。把 `DRAWING_HOST` 设置为真实主机名，不带协议和路径。命令使用已登录的 Cloudflare CLI，建议在公网部署前先检查 dry run 中的路径。
+启用[自动更新](#6-自动更新)后，合并到 `main` 会自动部署网页，以下命令只用于首次部署或手动处理。在开发机的干净工作树中构建。把 `DRAWING_HOST` 设置为真实主机名，不带协议和路径。命令使用已登录的 Cloudflare CLI，建议在公网部署前先检查 dry run 中的路径。
 
 ```sh
 npm --prefix web ci
 npm --prefix web run build
 cd ops/cloudflare
+npm ci --ignore-scripts
 export DRAWING_HOST=studio.example.org
-npx --yes cf@1.4.0 deploy ../../web/dist --dry-run
-npx --yes cf@1.4.0 deploy ../../web/dist
+npx cf deploy ../../web/dist --dry-run
+npx cf deploy ../../web/dist
 ```
 
 [路由](https://developers.cloudflare.com/workers/configuration/routing/routes/)只匹配首页、图标、manifest、隐私页与前端资源。访问首页请使用 `/`，避免为首页附加查询参数。两个 workers.dev 入口均禁用。不要把整个域名绑定成 Worker 自定义域。这样 `/api/*`、`/comfy/*` 和 `/v1/*` 均经 Tunnel，无 Worker 函数调用。[纯静态请求免费](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)。
@@ -72,7 +73,7 @@ npx --yes cf@1.4.0 r2 buckets lifecycle get "$BUCKET"
 
 ## 3. 安装 macOS 系统服务
 
-先检查端口 8790 未被占用，且没有同名系统任务、目录、用户或组。在目标 Apple Silicon Mac 上使用原生 Homebrew 的 Python 3.12、uv、cloudflared、age、rclone 和带 libx264 的 ffmpeg 与 ffprobe。新机器可运行 `brew install python@3.12 uv cloudflared age rclone ffmpeg`。已有环境先用 `brew install --dry-run` 检查依赖变更。也可在暂存目录的 `app/bin/` 提供独立的 ffmpeg 与 ffprobe 及其运行库。普通 Homebrew 版可用，缩略图由 Pillow 将单帧 PNG 编码为 WebP。
+先检查端口 8790 未被占用，且没有同名系统任务、目录、用户或组。在目标 Apple Silicon Mac 上使用原生 Homebrew 的 Python 3.12、uv、cloudflared、age、rclone、gh 和带 libx264 的 ffmpeg 与 ffprobe。新机器可运行 `brew install python@3.12 uv cloudflared age rclone gh ffmpeg`。已有环境先用 `brew install --dry-run` 检查依赖变更。也可在安装后的 `/Library/DrawingStudio/bin/` 提供独立的 ffmpeg 与 ffprobe 及其运行库。普通 Homebrew 版可用，缩略图由 Pillow 将单帧 PNG 编码为 WebP。
 
 将经过审核的源码放在目标 Mac 可读取的目录。先以普通用户准备环境，在系统权限下仅执行安装。不要把私密配置放入源码目录。
 
@@ -81,10 +82,11 @@ umask 077
 stage="$(mktemp -d)/release"
 bash ops/macos/stage.sh "$stage"
 # 从私有目录将下表中的文件复制到 "$stage/config/"，权限为 0600。
-sudo bash ops/macos/install.sh "$stage"
+sudo bash "$stage/ops/install.sh" "$stage"
 sudo launchctl print system/org.drawingstudio.backend
 sudo launchctl print system/org.drawingstudio.tunnel
 sudo launchctl print system/org.drawingstudio.backup
+sudo launchctl print system/org.drawingstudio.updater
 sudo lsof -nP -iTCP:8790 -sTCP:LISTEN
 ```
 
@@ -95,7 +97,7 @@ sudo lsof -nP -iTCP:8790 -sTCP:LISTEN
 | `tunnel.token` | 专用 Tunnel 令牌，单行纯文本 |
 | `bucket`、`rclone.conf`、`recipient` | 备份三件套，缺少任何一项将跳过备份任务 |
 
-首次安装脚本拒绝覆盖已有目录、用户或服务。检查暂存的 plist 与程序后再安装。安装结束后安全清除该次暂存目录。正式目录为 `/Library/DrawingStudio`。代码及配置由 root 持有，只有专用普通账号 `_drawingstudio` 可以写 `data/` 和 `config/private/`。该账号无交互 shell，不应加入 admin 组或获得完全磁盘访问权限。三个任务都通过目标 Mac 自带的 `/usr/bin/sandbox-exec` 禁止读写 `/Users`。该工具是旧版系统接口，换机时核对可用性和限制效果。若个人文件位于其他卷，还须将相应目录加入限制。不要将运行依赖软链接到个人主目录。没有磁盘加密时，文件权限无法防御物理读盘或 root。
+首次安装脚本拒绝覆盖已有目录、用户或服务。检查暂存的 plist 与程序后再安装。安装结束后安全清除该次暂存目录。正式目录为 `/Library/DrawingStudio`。代码及配置由 root 持有，只有专用普通账号 `_drawingstudio` 可以写 `data/` 和 `config/private/`。该账号无交互 shell，不应加入 admin 组或获得完全磁盘访问权限。后端、Tunnel 和备份三个任务都通过目标 Mac 自带的 `/usr/bin/sandbox-exec` 禁止读写 `/Users`。该工具是旧版系统接口，换机时核对可用性和限制效果。若个人文件位于其他卷，还须将相应目录加入限制。不要将运行依赖软链接到个人主目录。没有磁盘加密时，文件权限无法防御物理读盘或 root。
 
 ## 4. 作品加密
 
@@ -112,8 +114,6 @@ sudo lsof -nP -iTCP:8790 -sTCP:LISTEN
 | 文件名 | `ds1.<密钥标识>.<随机 ID>.<data、meta 或 project>.age` |
 | 更换密钥 | 生成或导入另一个密钥即可。新作品使用新密钥，旧作品仍需旧密钥，因此每一份备份都要保留。怀疑旧密钥泄露时，更换密钥不会重新加密已有作品 |
 | 传输 | 生成和导入时，密钥会经过 Cloudflare 的 HTTPS 连接。若不接受，可在 Mac 上用 `age-keygen` 生成，将 `AGE-SECRET-KEY-1` 开头的一行追加到上述文件末尾，并保持文件归属和权限 |
-
-**升级已有部署**：更新 `app/` 及虚拟环境（新增 `pyrage` 依赖）后重启后端。现有目录和 plist 不需要改动。
 
 **迁移旧作品（可选）**：旧的明文作品可以继续查看。点击「加密旧作品」后，服务会先同步图库，再逐项下载、加密、上传，记录新文件后才把明文移入回收站。中断或失败时，再次点击即可继续。
 
@@ -132,3 +132,51 @@ sudo lsof -nP -iTCP:8790 -sTCP:LISTEN
 - 管理员在设置中分别为 Drive 和 Colab 选择「同源弹窗回调 (Web)」，点击「弹窗打开 Google 授权」。在 Google 页面确认账号和权限后，返回工作台运行连通性测试。授权后重启服务并在令牌过期后复测刷新。使用免费且已获准的 GPU 及测试素材完成开机、生图、查看和关机。启用作品加密并保存好密钥备份后，再存放正式作品。
 - 用 `sudo launchctl kickstart system/org.drawingstudio.backup` 触发备份。检查日志、退出码与 R2 密文大小。在可信恢复机下载一个对象，然后执行 `python3.12 ops/macos/backup.py restore snapshot.tar.gz.age ./recovered -i /secure/backup.agekey`。目标必须不存在。程序会检查加密完整性、文件白名单和 SQLite 完整性。
 - 恢复到新机器时，先停止本应用的后台服务，保留一份原目录副本。把恢复的 `data/`、`config/private/` 和配置放回相同绝对路径并恢复专用账号权限。重新提供 Tunnel 和 R2 凭据、公钥，并导入另存的作品加密密钥。确认旧实例不再运行，核对 Colab 句柄和 Drive 归档后再启动服务。不要并行运行两份队列。
+
+## 6. 自动更新
+
+合并到 `main` 后，GitHub Actions 先运行全部测试，再发布网页和后端。GitHub 不连接 Mac，也没有 Mac 的登录凭证。
+
+| 步骤 | 说明 |
+| --- | --- |
+| 测试 | Linux 和 macOS 都要通过，另在一次性的 macOS 环境中真实安装、更新和回滚服务。失败时不会发布 |
+| 后端 | 打包为 `deploy-<编号>` Release，并[签名证明来源](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations)。编号是 `main` 的提交总数。保留最近 10 个 |
+| 网页 | 部署到 Cloudflare Workers，然后核对线上 `/privacy` 与构建文件一致 |
+| Mac | 每 2 分钟检查一次，只安装由本仓库 `main` 的 `deploy.yml` 签名、且比当前更新的版本 |
+
+Mac 先下载并校验，等后端空闲后才切换。模型传输、GPU 开关、任务提交、视频处理和未完成的请求都会推迟更新。排队和已提交的任务会在重启后继续。只改网页或文档时不重启后端。
+
+新版本 90 秒内没有正常启动时，自动退回上一个版本，并等待下一次合并。数据库保持不变。只有旧版本也读不了新数据库时，才恢复切换前的副本。Mac 离线不影响 GitHub 上的部署结果，联网后直接更新到最新版本。
+
+管理员可在「设置 → 版本」查看网页和后端的 commit、落后多少个提交及原因。
+
+### 首次启用
+
+1. 在 Cloudflare 创建只用于部署的 API 令牌。权限只需要该账号的 **Workers Scripts: Edit**，以及工作台所在区域的 **Workers Routes: Edit** 和 **Zone: Read**。
+2. 在 GitHub 仓库创建 `production` 环境，部署分支只允许 `main`，添加三个环境机密。不要添加为仓库机密。
+
+   ```sh
+   gh secret set DRAWING_HOST --env production
+   gh secret set CLOUDFLARE_ACCOUNT_ID --env production
+   gh secret set CLOUDFLARE_API_TOKEN --env production
+   ```
+
+3. 在 Mac 上用普通用户从最新的 `main` 准备暂存目录，再启用更新。后端会重启一次，现有数据、配置和独立的 ffmpeg 都会保留。
+
+   ```sh
+   umask 077
+   stage="$(mktemp -d)/release"
+   bash ops/macos/stage.sh "$stage"
+   sudo bash "$stage/ops/enable-updates.sh" "$stage"
+   sudo tail -f /Library/DrawingStudio/deploy/update.log
+   ```
+
+全新安装时，`install.sh` 已包含这一步。
+
+### 维护
+
+- `update.sh` 以 root 运行，只使用 macOS 自带的程序，不执行仓库代码。校验来源的 `gh` 以 `nobody` 运行，不需要登录 GitHub。自动更新不会修改它和 LaunchDaemon。这些文件有改动时，在 Mac 上重新执行第 3 步。
+- 网页通常先于后端上线。网页开始依赖新接口时，同时提高 `backend/release.py` 的 `API_LEVEL` 和 `web/src/release.js` 的 `REQUIRED_API_LEVEL`，用户会看到等待页面。已有接口要兼容仍在使用的旧网页。
+- 立即检查：`sudo launchctl kickstart system/org.drawingstudio.updater`。暂停更新：`sudo launchctl bootout system/org.drawingstudio.updater`，恢复时对同名 plist 执行 `sudo launchctl bootstrap system <plist>`。
+- 撤销改动时，在 `main` 上提交 revert。Mac 不会安装编号更小的旧版本。改写 `main` 历史会让编号变小，更新会停止，直到编号重新超过当前版本。
+- 依赖版本固定在 `requirements.lock`。修改 `requirements.txt` 后，用文件开头的命令重新生成。

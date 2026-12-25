@@ -8,22 +8,16 @@
 
 **简体中文** · [English](./README_EN.md)
 
-[![Releases](https://img.shields.io/github/v/release/TizenryA/drawing-studio-release?style=flat-square&color=6366f1&label=Release)](https://github.com/TizenryA/drawing-studio-release/releases)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg?style=flat-square)](./LICENSE)
-[![Live Preview](https://img.shields.io/badge/Demo-%E5%9C%A8%E7%BA%BF%E5%89%8D%E7%AB%AF%E9%A2%84%E8%A7%88-0ea5e9.svg?style=flat-square)](https://tizenrya.github.io/drawing-studio-release/)
 [![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-10b981.svg?style=flat-square)](#快速部署)
 
 [核心理念](#设计理念) · [6 大工作台](#6-大工作台) · [界面预览](#界面预览) · [快速部署](#快速部署) · [算力与性能参考](#算力与性能参考) · [系统架构](#系统架构) · [API 与 CLI](#api-与-cli-使用示例)
 
-[Cloudflare 与家用 Mac 部署及备份](./docs/HOME_MAC.md)
+[Cloudflare 与家用 Mac 部署、备份与自动更新](./docs/HOME_MAC.md)
 
 <br />
 
-<a href="https://tizenrya.github.io/drawing-studio-release/">
-  <img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio 绘图工作台（深色桌面版）" width="100%" />
-</a>
-
-> **[体验在线交互前端 Demo（GitHub Pages）](https://tizenrya.github.io/drawing-studio-release/)** — 纯浏览器本地模拟，**零算力消耗**，开箱体验 **6 大工作台**、**39 个工作流**、**MOSS 可视化坐标排版器**、**一键下模目录**与 **LLM Studio**。
+<img src="docs/screenshots/hero-draw-dark.webp" alt="Drawing Studio 绘图工作台（深色桌面版）" width="100%" />
 
 </div>
 
@@ -130,7 +124,7 @@
 
 | 运行环境 | 推荐方式 | 说明 |
 | :--- | :--- | :--- |
-| **Android 手机** | 下载 Release `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + `39` 工作流，开箱免配环境 |
+| **Android 手机** | 下载[上游 Release](https://github.com/TizenryA/drawing-studio-release/releases) `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + `39` 工作流，开箱免配环境 |
 | **Windows 10/11** | 双击 [ops/start-windows.bat](./ops/start-windows.bat) | 自动建 `.venv`、装依赖、合并 `NO_PROXY` 前台托管 `uvicorn` 与自动弹窗 |
 | **macOS** | 双击 [ops/start-macos.command](./ops/start-macos.command) | 自动检测 Python 3.10+、装依赖、拉起浏览器控制台 |
 | **Linux / VPS** | `docker compose up -d --build` | 单容器常驻，默认监听 `127.0.0.1:8790`，配合 Caddy/Nginx HTTPS 反代 |
@@ -350,5 +344,7 @@ python3 -m unittest discover -s backend -t . -p "test_*.py" -v
 - **[LINUX DO](https://linux.do/)** — 真诚、友善、团结、专业的新理想型技术社区
 - **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** — 模块化扩散模型节点推理引擎
 - **[OpenMOSS](https://github.com/OpenMOSS)** — MOSS Image 开源图像生成生态
+
+本仓库是 [TizenryA/drawing-studio-release](https://github.com/TizenryA/drawing-studio-release) 的衍生版本，改为自行部署和管理。原项目的安装包、Android APK 与在线演示请前往上游获取。
 
 本项目基于 **[GNU Affero General Public License v3.0 (AGPL-3.0)](./LICENSE)** 开源发布。任何衍生版本或基于修改版向第三方提供网络服务（Web / SaaS / API）时，均须按 AGPL-3.0 条款公开对应完整源代码，详情参阅 [LICENSE](./LICENSE)。

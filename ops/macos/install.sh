@@ -10,11 +10,12 @@ stage="${1:?Usage: sudo install.sh /absolute/path/to/staging}"
   { echo 'Requires root, macOS, an absolute staging path and a fresh install.' >&2; exit 1; }
 for file in backend/main.py ops/macos/backup.py .venv/bin/python; do test -f "$stage/app/$file"; done
 for file in service.json google-oauth-client.json tunnel.token; do test -s "$stage/config/$file"; done
-for job in backend tunnel backup; do
+for job in backend tunnel backup updater; do
   test ! -e "/Library/LaunchDaemons/org.drawingstudio.$job.plist"
   plutil -lint "$stage/plists/org.drawingstudio.$job.plist"
 done
-for bin in cloudflared age rclone; do test -x "/opt/homebrew/bin/$bin"; done
+test -s "$stage/repository" && test -s "$stage/ops/update.sh"
+for bin in cloudflared age rclone gh; do test -x "/opt/homebrew/bin/$bin"; done
 test -x /usr/bin/sandbox-exec
 test -f "$stage/app/web/public/privacy.html"
 test -x "$stage/app/bin/ffmpeg" || test -x /opt/homebrew/opt/ffmpeg-full/bin/ffmpeg || test -x /opt/homebrew/bin/ffmpeg
@@ -48,7 +49,8 @@ for file in service.json google-oauth-client.json tunnel.token recipient bucket 
     install -o root -g "$user" -m 640 "$stage/config/$file" "$base/config/$file"
   fi
 done
-for job in backend tunnel backup; do
+bash "$stage/ops/enable-updates.sh" "$stage"
+for job in tunnel backup; do
   if [[ "$job" == backup && ! ( -s "$base/config/recipient" && -s "$base/config/bucket" && -s "$base/config/rclone.conf" ) ]]; then
     echo 'Skipping backup job until R2 and the public recipient are configured.' >&2
     continue

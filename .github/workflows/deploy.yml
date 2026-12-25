@@ -1,0 +1,114 @@
+# main only: test, publish a signed backend build for the Mac to pull, then deploy the web app.
+# GitHub never connects to the Mac. The Mac trusts only builds signed by this file on main.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    # Also builds the web app and the backend. It has no secrets and cannot sign or publish.
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/manifest.json
+      - name: Publish the build
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          [[ "$(jq -r .commit release/manifest.json)" == "$GITHUB_SHA" ]]
+          TAG="deploy-$(jq -er .number release/manifest.json)"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "Already published"; exit 0; fi
+          cp "$BUNDLE" release/manifest.sigstore.json
+          gh release create "$TAG" release/manifest.json release/manifest.sigstore.json release/backend.tar.gz \
+            --target "$GITHUB_SHA" --latest --title "Build ${TAG#deploy-}" \
+            --notes "Automatic backend build of $GITHUB_SHA. The Mac installs it after verifying its origin."
+      - name: Keep the last 10 builds
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[].tagName | select(test("^deploy-[0-9]+$"))' |
+            sort -t- -k2 -rn | tail -n +11 | while IFS= read -r tag; do gh release delete "$tag" --cleanup-tag --yes; done
+
+  web:
+    needs: [test, release]
+    permissions:
+      contents: read
+    # Only main can use this environment, so only this job sees the Cloudflare token.
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DRAWING_HOST: ${{ secrets.DRAWING_HOST }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: newest
+        name: Skip a re-run of an old commit
+        run: |
+          tip="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          if [[ "$tip" == "$GITHUB_SHA" ]]; then echo "deploy=true" >>"$GITHUB_OUTPUT"
+          else echo "main has moved on. Its own run deploys the web app."; fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.newest.outputs.deploy
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.newest.outputs.deploy
+        with:
+          name: web
+          path: web/dist
+      - name: Deploy to Cloudflare
+        if: steps.newest.outputs.deploy
+        working-directory: ops/cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          # This log is public. The CLI prints hostnames, so keep its output out of it.
+          echo "::add-mask::${DRAWING_HOST#*.}"
+          for name in DRAWING_HOST CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            [[ -n "${!name}" ]] || { echo "::error::The production environment has no secret $name"; exit 1; }
+          done
+          env -u CLOUDFLARE_API_TOKEN npm ci --ignore-scripts --no-audit --no-fund
+          if ! npx --no-install cf deploy ../../web/dist >"$RUNNER_TEMP/deploy.log" 2>&1; then
+            echo "::error::Cloudflare rejected the deployment. Errors with addresses removed:"
+            grep -iE 'error|code:' "$RUNNER_TEMP/deploy.log" | sed -E 's#[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+#[address]#g; s#[0-9a-f]{32}#[id]#g' | head -20
+            exit 1
+          fi
+      - name: Check the public page
+        if: steps.newest.outputs.deploy
+        run: |
+          for _ in {1..12}; do
+            if curl -fsS --max-time 10 "https://$DRAWING_HOST/privacy" 2>/dev/null | cmp -s - web/dist/privacy.html; then
+              echo "The deployed files are online"; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The site does not serve the deployed files"; exit 1

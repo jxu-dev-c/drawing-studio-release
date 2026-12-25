@@ -47,7 +47,7 @@
   - 修复单次运行的 `persistent` / `temporary` 模式覆盖：`idle_watchdog`（`_effective_runtime_mode`）与前端机器页 `web/src/pages/Machine.jsx` 均优先遵循当前活跃实例的 `runtime.mode`，不再被全局 `settings.mode` 覆盖。
   - 增强停机可观测性：`Runtime.stop()` 与 `Runtime.reset()` 保留最近 180 条历史 `logs`，并持久化 `stop_trigger`、`stop_reason` 与 `stopped_at`，写入完整关机原因与阈值日志；新增 `backend/test_idle_watchdog.py` 10 项回归测试。
 - **`1.0.42` → `1.0.43` 核心变更**：
-  - 采用 **GNU AGPL-3.0** 开源协议，并在 [Dockerfile](./Dockerfile) 与 [Dockerfile.release](./Dockerfile.release) 镜像构建阶段嵌入 [LICENSE](./LICENSE)。
+  - 采用 **GNU AGPL-3.0** 开源协议，并在 [Dockerfile](./Dockerfile) 镜像构建阶段嵌入 [LICENSE](./LICENSE)。
   - 新增完整的 **Google Colab & Google Drive 独立 OAuth2 授权后端（[backend/oauth_flow.py](./backend/oauth_flow.py)）与前端向导面板（[web/src/components/OAuthPanel.jsx](./web/src/components/OAuthPanel.jsx)）**，支持 PKCE 手动复制授权码、同源 HTTPS 弹窗回调、凭据 JSON 验证导入、实时连通性测试与一键解绑。
   - 新增零依赖交互式前端预览模式（GitHub Pages Demo，构建生产镜像时经 `__DEMO_MODE__` 编译期裁剪彻底移除）。
   - 新增原生多架构发行支持：`linux/amd64`、`linux/arm64`（ARM64 服务器与 Apple Silicon Mac Docker），以及 macOS 原生一键启动脚本 [ops/start-macos.command](./ops/start-macos.command)。
@@ -260,6 +260,8 @@ STUDIO_DIR=/opt/drawing-studio bash ops/backup.sh
 ```
 
 ### 7.2 升级与回滚检查清单
+
+家用 Mac 部署由 CI 自动更新和回滚，见 [docs/HOME_MAC.md](./docs/HOME_MAC.md#6-自动更新)。以下步骤用于 Docker 部署。
 
 1. **升级前检查**：
    - 查询 `GET /api/tasks?status=running` 与 `GET /api/tasks?status=queued` 确认无活跃或排队中的推理任务。

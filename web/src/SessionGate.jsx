@@ -4,6 +4,7 @@ import App from './App';
 import { api, post } from './api';
 import { Button, ErrorBox } from './ui';
 import { serviceError } from './connection';
+import { backendTooOld } from './release';
 
 function PasswordLogin({ onSuccess }) {
   const [password, setPassword] = useState('');
@@ -61,6 +62,12 @@ export default function SessionGate() {
     try {
       const info = await api('/api/auth/status');
       if (current !== generation.current) return;
+      if (backendTooOld(info)) {
+        setSession(null);
+        setPhase('updating');
+        setMessage('');
+        return;
+      }
       setSession(info.authenticated ? info : null);
       setPhase(info.authenticated ? 'ready' : 'local');
       setMessage('');
@@ -96,7 +103,7 @@ export default function SessionGate() {
   }, [check]);
 
   useEffect(() => {
-    if (phase === 'offline') {
+    if (phase === 'offline' || phase === 'updating') {
       const retry = setInterval(check, 8000);
       return () => clearInterval(retry);
     }
@@ -125,6 +132,7 @@ export default function SessionGate() {
 
   if (session) return <App key={session.user_id + session.role} session={session} onLogout={logout} />;
   const offline = phase === 'offline';
+  const updating = phase === 'updating';
   const denied = phase === 'denied';
   return (
     <main className="login-backdrop">
@@ -132,12 +140,12 @@ export default function SessionGate() {
         <p role="status">正在连接工作台…</p>
       ) : (
         <section className="login-card" aria-live="polite">
-          <span className="brand-mark">{offline ? <CloudOff size={22} /> : <ShieldCheck size={22} />}</span>
-          <h2>{offline ? '工作台暂时离线' : denied ? '当前账号没有访问权限' : '登录已过期'}</h2>
+          <span className="brand-mark">{offline ? <CloudOff size={22} /> : updating ? <RefreshCw size={22} /> : <ShieldCheck size={22} />}</span>
+          <h2>{offline ? '工作台暂时离线' : updating ? '后端正在更新' : denied ? '当前账号没有访问权限' : '登录已过期'}</h2>
           <p className="muted">
-            {offline ? message || serviceError(0) : denied ? '请使用已获邀请的邮箱登录，或联系工作台管理员。' : '请重新通过 Cloudflare Access 验证身份，继续使用工作台。'}
+            {offline ? message || serviceError(0) : updating ? '网页已是新版本，正在等待 Mac 上的后端完成更新。更新后会自动进入，任务和作品不受影响。' : denied ? '请使用已获邀请的邮箱登录，或联系工作台管理员。' : '请重新通过 Cloudflare Access 验证身份，继续使用工作台。'}
           </p>
-          {offline ? <Button primary onClick={check}><RefreshCw size={16} />重新连接</Button> :
+          {offline || updating ? <Button primary onClick={check}><RefreshCw size={16} />重新连接</Button> :
             <Button primary onClick={() => window.location.replace(denied ? '/cdn-cgi/access/logout' : '/')}>
               <LogIn size={16} />{denied ? '切换账号' : '重新登录'}
             </Button>}

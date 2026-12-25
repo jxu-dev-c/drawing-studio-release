@@ -11,6 +11,7 @@ import Models from './pages/Models';
 import Gallery from './pages/Gallery';
 import Tasks from './pages/Tasks';
 import SettingsPanel from './pages/Settings';
+import { BUILD } from './release';
 
 const pages = [
   ['draw', '绘图', PenLine],
@@ -579,7 +580,7 @@ export default function App({ session, onLogout }) {
           </div>
           <div className="demo-banner-actions">
             <button type="button" className="demo-banner-btn" onClick={handleResetDemo}>重置演示</button>
-            <a className="demo-banner-btn" href="https://github.com/TizenryA/drawing-studio-release" target="_blank" rel="noreferrer">GitHub 仓库</a>
+            {BUILD.repository && <a className="demo-banner-btn" href={`https://github.com/${BUILD.repository}`} target="_blank" rel="noreferrer">GitHub 仓库</a>}
           </div>
         </div>
       )}
