@@ -200,3 +200,33 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $DRAWING_API
 ```
 
 两个域名互不通用：API 域名只接受 API Key，忽略 Access 身份和 Cookie；工作台域名只接受 Access 身份。没有配置 `api_host` 时，密钥无法从公网使用。
+
+### 边缘防护
+
+后端自己会校验密钥和限流。下面的规则让 Cloudflare 先挡住明文请求、没有密钥的请求和单个地址的洪水攻击，不占用家里的带宽。全部在免费套餐内。
+
+创建一个只限该区域的临时 API Token，权限为 Zone Read、Zone WAF Write、Zone Settings Write，用完后删除。先查看差异，确认后再加 `--apply`：
+
+```sh
+export CLOUDFLARE_API_TOKEN=...
+node ops/cloudflare/protect.mjs --zone example.org --api-host api.example.org
+node ops/cloudflare/protect.mjs --zone example.org --api-host api.example.org --apply
+```
+
+- 脚本只管理名称以 `Drawing Studio:` 开头的规则，可以重复运行。要撤销时，在 Cloudflare 控制台停用对应规则。
+- 最低 TLS 1.2 和 HSTS 作用于该区域所有经过代理的主机。浏览器会记住 HSTS 六个月，应用前先确认这些主机都支持 HTTPS。
+- 免费套餐只有一条限流规则，按地址每 10 秒计数，因此只用来挡洪水攻击。每个密钥的精确限制在后端。
+- 不要开启 Bot Fight Mode。它会拦截程序，而且不能为 API 域名单独关闭。
+
+应用后，上面第一条命令应返回 403，`http://` 请求也应返回 403。
+
+### 费用上限
+
+| 项目 | 最坏情况 |
+| --- | --- |
+| Cloudflare 流量、WAF、Tunnel、Access | 免费套餐，不按请求收费。API 域名不经过 Worker |
+| R2 | 只存加密备份，不对外公开。API 请求不会读写 R2，备份脚本在 8 GB 时停止上传 |
+| Colab 计算单元 | API 不能开机。已经开机时，受「API 单独使用 GPU 的上限」约束。持久模式不受此限制 |
+| 家里 Mac 的磁盘 | 每个密钥每天有任务和上传限额。剩余空间低于 5 GB 时拒绝 API 上传 |
+
+密钥泄露时，在「设置 → API 密钥」中撤销。它的未完成任务会一起取消。

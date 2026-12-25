@@ -57,14 +57,21 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
 | HTTP | `code` | 处理方式 |
 | --- | --- | --- |
 | 401 | `invalid_api_key` | 密钥无效或已撤销，不要重试 |
+| 403 | 无（HTML 页面） | 请求没有带密钥，或使用了 `http://`，被 Cloudflare 拦截 |
 | 403 | `forbidden`、`invalid_link` | 没有权限，或下载链接已失效 |
 | 408 | `still_running`、`waiting_for_gpu` | 任务仍在进行，或正在等待开机。重试相同请求或查询 `task_id` |
 | 422 | `idempotency_key_reused` | 同一名称用于不同内容，更换名称 |
+| 413 | `request_too_large` | 缩小请求，或先上传素材 |
+| 429 | `daily_limit_reached` | 今天的用量已达上限，UTC 零点后恢复，不要重试 |
 | 429 | `rate_limited`、`too_many_concurrent_requests`、`too_many_active_tasks` | 按 `Retry-After` 等待 |
 | 500 | `generation_failed` | 任务失败，修改参数后换一个 `Idempotency-Key` |
-| 503 | `llm_not_ready` | LLM 的 GPU 未开机，请联系管理员 |
+| 503 | `llm_not_ready`、`storage_full` | LLM 的 GPU 未开机，或磁盘空间不足，请联系管理员 |
 
-每个密钥每分钟最多 120 次请求，同时处理 8 个请求，最多有 4 个未完成的任务。JSON 请求不超过 32 MB。
+每个密钥每分钟最多 120 次请求，同时处理 8 个请求，最多有 4 个未完成的任务，每个任务最多 10 张图。每个密钥每天（UTC）最多 500 个任务、上传 5 GB。
+
+请求大小按实际收到的字节计算：任务和生图 256 KB，LLM 32 MB，上传和改图 100 MB。
+
+临时模式下，如果工作台连续 4 小时没有操作，API 就不能再让 GPU 保持开机：正在生成的任务会完成（最多再给 1 小时），其余任务留在队列中，等下次开机后继续。上限可在「设置」中修改。
 
 ## 给大模型使用的工具定义
 

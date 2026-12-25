@@ -3,17 +3,32 @@ import asyncio
 from collections import deque
 import hashlib
 import hmac
+import ipaddress
 import json
+import logging
+import shutil
 import time
 
 from fastapi import HTTPException
+
+log = logging.getLogger(__name__)
 
 # Generous for one agent that polls, small enough that a leaked key cannot flood a single Mac and GPU.
 REQUESTS_PER_MINUTE = 120
 CONCURRENT_REQUESTS = 8
 ACTIVE_TASKS = 4
 BAD_KEYS_PER_MINUTE = 20
-MAX_JSON_BYTES = 32 * 1024 * 1024
+# Bytes that are really received. A client can leave out or falsify the headers that announce them.
+MAX_JSON_BYTES = 32 * 1024 * 1024  # LLM requests may contain images.
+MAX_TASK_BYTES = 256 * 1024  # Stored in the database with every task.
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # Cloudflare accepts no more on the free plan.
+MAX_IMAGES = 10
+# Per key and UTC day. These bound what a leaked key can cost, not normal use.
+TASKS_PER_DAY = 500
+UPLOAD_BYTES_PER_DAY = 5 * 1024 ** 3
+MIN_FREE_BYTES = 5 * 1024 ** 3
+# Work still running this long after the GPU allowance of programs has ended is cancelled.
+GPU_OVERRUN_SECONDS = 3600
 # Cloudflare gives up after about 125 seconds without a response.
 IMAGE_WAIT_SECONDS = 100
 LINK_SECONDS = 3600
@@ -50,12 +65,82 @@ def error_body(message, code, status, **details):
     return {'error': {'message': message, 'type': kind, 'code': code, **details}, 'detail': message}
 
 
+def body_limit(path):
+    if path in ('/api/uploads', '/v1/images/edits'):
+        return MAX_UPLOAD_BYTES
+    if path.startswith(('/v1/', '/api/llm/v1/')) and path != '/v1/images/generations':
+        return MAX_JSON_BYTES
+    return MAX_TASK_BYTES
+
+
+def too_large(limit):
+    size = f'{limit // 1024 ** 2} MB' if limit >= 1024 ** 2 else f'{limit // 1024} KB'
+    return ApiError(413, 'request_too_large', f'此请求不能超过 {size}，请先上传素材')
+
+
+class BodyLimit:
+    """Stop reading a body as soon as it is larger than request.state.body_limit."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        limit = scope.get('state', {}).get('body_limit')
+        received = 0
+
+        async def limited():
+            nonlocal received
+            message = await receive()
+            received += len(message.get('body') or b'')
+            if received > limit:
+                raise too_large(limit)
+            return message
+
+        await self.app(scope, limited if limit else receive, send)
+
+
+def client_network(address):
+    """One IPv6 user usually owns a whole /64, and could otherwise change address for every guess."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)
+
+
+class DailyQuota:
+    """In the database, so an update or a restart does not reset it."""
+
+    def __init__(self, db, key_id):
+        self.db = db
+        self.id = key_id + time.strftime(':%Y-%m-%d', time.gmtime())
+
+    def check(self, field, limit, amount=1):
+        used = (self.db.get('usage', self.id) or {}).get(field, 0)
+        if used + amount > limit:
+            wait = 86400 - int(time.time()) % 86400
+            raise ApiError(429, 'daily_limit_reached', '此密钥今天的用量已达上限，UTC 零点后恢复', headers={'Retry-After': str(wait)})
+        return used
+
+    def add(self, field, limit, amount=1):
+        used = self.check(field, limit, amount)
+        self.db.save('usage', {'id': self.id, field: used + amount})
+        self.db.trim('usage', 1000)
+
+
+def check_storage(folder):
+    if shutil.disk_usage(folder).free < MIN_FREE_BYTES:
+        log.error('Refusing API uploads because the disk is nearly full')
+        raise ApiError(503, 'storage_full', '服务器磁盘空间不足，请联系管理员')
+
+
 class Limiter:
     """In memory, because the backend is always a single process."""
 
     def __init__(self):
         self.calls = {}
         self.open = {}
+        self.next_prune = 0
 
     def _recent(self, name, now):
         calls = self.calls.setdefault(name, deque())
@@ -73,14 +158,19 @@ class Limiter:
     def reject_flood(self, address):
         """Stop guessing before any key is compared."""
         now = time.monotonic()
-        if len(self.calls) > 4096:
+        # Not on every request, because a flood from many addresses makes this list long.
+        if now >= self.next_prune:
+            self.next_prune = now + 60
             for name in [n for n in self.calls if not self._recent(n, now)]:
                 self.calls.pop(name, None)
         self._check('bad:' + address, BAD_KEYS_PER_MINUTE, now)
 
     def bad_key(self, address):
         now = time.monotonic()
-        self._recent('bad:' + address, now).append(now)
+        calls = self._recent('bad:' + address, now)
+        calls.append(now)
+        if len(calls) == BAD_KEYS_PER_MINUTE:
+            log.warning('Blocking %s for up to a minute after %d requests without a valid API key', address, len(calls))
 
     def enter(self, key_id):
         now = time.monotonic()
@@ -157,6 +247,9 @@ class Submissions:
             if active >= ACTIVE_TASKS:
                 raise ApiError(429, 'too_many_active_tasks', f'同一密钥最多同时有 {ACTIVE_TASKS} 个未完成的任务，请等待或取消',
                                headers={'Retry-After': '15'}, retry=False)
+            quota = DailyQuota(db, principal.session_id)
+            quota.check('tasks', TASKS_PER_DAY)
             task = await start()
+            quota.add('tasks', TASKS_PER_DAY)
             db.save('submissions', {'id': ident, 'body': body_hash, 'task_id': task['id'], 'expires_at': now + RETRY_WINDOW})
             return task

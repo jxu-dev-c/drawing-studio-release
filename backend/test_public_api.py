@@ -271,12 +271,130 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
             ('GET', '/api/settings', {}, 403, 'forbidden'),
             ('POST', '/api/tasks', {'content': b'{', 'headers': {'Content-Type': 'application/json'}}, 400, 'invalid_request'),
             ('POST', '/api/tasks', {'content': b'{}', 'headers': {'Content-Type': 'application/json',
-                                                                  'Content-Length': str(public_api.MAX_JSON_BYTES + 1)}}, 413, 'request_too_large'),
+                                                                  'Content-Length': str(public_api.MAX_TASK_BYTES + 1)}}, 413, 'request_too_large'),
         ]:
             headers = {**self.one, **kwargs.pop('headers', {})}
             response = await self.api.request(method, path, headers=headers, **kwargs)
             self.assertEqual((response.status_code, response.json()['error']['code']), (status, code), response.text)
             self.assertIn('detail', response.json())
+
+    async def test_a_body_is_measured_and_not_taken_at_its_word(self):
+        async def chunks(size):
+            for _ in range(size // 65536 + 1):
+                yield b' ' * 65536
+
+        for path, limit in [('/api/tasks', public_api.MAX_TASK_BYTES), ('/v1/images/generations', public_api.MAX_TASK_BYTES),
+                            ('/v1/chat/completions', 1_000_000), ('/api/uploads', 1_000_000), ('/v1/images/edits', 1_000_000)]:
+            # No length and a wrong type: only the received bytes are left to judge by.
+            for kind in ('application/json', 'text/plain', 'multipart/form-data; boundary=x'):
+                with self.subTest(path=path, kind=kind), patch.object(public_api, 'MAX_JSON_BYTES', 1_000_000), \
+                     patch.object(public_api, 'MAX_UPLOAD_BYTES', 1_000_000), \
+                     patch.object(main, '_get_llm_runtime', lambda: SimpleNamespace(handle={'state': 'ready'}, get_config=lambda: {})):
+                    sent = await self.api.post(path, headers={**self.one, 'Content-Type': kind}, content=chunks(limit))
+                    if sent.status_code in (400, 422):  # Refused for its type, without reading the body into memory.
+                        self.assertIn(path, ('/api/uploads', '/v1/images/edits'))
+                    else:
+                        self.assertEqual((sent.status_code, sent.json()['error']['code']), (413, 'request_too_large'), sent.text)
+        self.assertEqual((self.db.list('tasks'), self.db.list('uploads'), main.limiter.open), ([], [], {}))
+
+    async def test_daily_limits_survive_cancelling_and_a_restart(self):
+        with patch.object(public_api, 'TASKS_PER_DAY', 3):
+            for number in range(3):
+                row = await self.api.post('/api/tasks', headers=self.one, json=self.body)
+                self.assertEqual(row.status_code, 202, row.text)
+                await self.api.post(f'/api/tasks/{row.json()["id"]}/cancel', headers=self.one)
+            with patch.object(main, 'submissions', public_api.Submissions()), patch.object(main, 'limiter', public_api.Limiter()):
+                full = await self.api.post('/api/tasks', headers=self.one, json=self.body)
+            self.assertEqual((full.status_code, full.json()['error']['code'], full.headers['x-should-retry']),
+                             (429, 'daily_limit_reached', 'false'))
+            self.assertLessEqual(int(full.headers['retry-after']), 86400)
+            self.assertEqual((await self.api.post('/api/tasks', headers=self.two, json=self.body)).status_code, 202)
+
+        image = png('red')
+
+        async def upload():
+            return await self.api.post('/api/uploads', headers=self.one, files={'file': ('a.png', image, 'image/png')})
+        with patch.object(main, 'UPLOAD_BYTES_PER_DAY', len(image) * 2 + 1):
+            self.assertEqual([(await upload()).status_code for _ in range(3)], [200, 200, 429])
+        self.assertEqual(len(self.db.list('uploads')), 2)
+        with patch.object(public_api, 'MIN_FREE_BYTES', 1 << 62), self.assertLogs(public_api.log, 'ERROR'):
+            full = await upload()
+        self.assertEqual((full.status_code, full.json()['error']['code']), (503, 'storage_full'))
+
+    async def test_one_request_cannot_ask_for_an_endless_batch(self):
+        most = {**self.body, 'n': public_api.MAX_IMAGES}
+        self.assertEqual((await self.api.post('/api/tasks', headers=self.one, json=most)).status_code, 202)
+        for extra in ({'n': public_api.MAX_IMAGES + 1}, {'comfy': {'n': 5000}}, {'comfy': {'batch_size': 5000}}):
+            row = await self.api.post('/api/tasks', headers=self.one, json={**self.body, **extra})
+            sizes = [node['inputs']['batch_size'] for node in self.db.list('tasks')[0]['prompt'].values() if 'batch_size' in node['inputs']]
+            self.assertTrue(row.status_code == 400 or max(sizes) <= public_api.MAX_IMAGES, (extra, row.text, sizes))
+
+    async def test_programs_alone_cannot_keep_the_gpu_on(self):
+        now = main.time.time()
+        self.gpu.update(ready_at=now - 9 * 3600, last_activity=now)
+        stop = AsyncMock()
+        main.runtime.stop = stop
+        self.tasks.api_paused = lambda: main.api_overtime(self.gpu, main.settings()) > 0
+        self.addCleanup(setattr, self.tasks, 'api_paused', lambda: False)
+        row = (await self.api.post('/api/tasks', headers=self.one, json=self.body)).json()
+        ident = row['id']
+
+        with patch.object(main, 'last_person_activity', now - 3 * 3600):
+            self.assertFalse(await main.idle_watchdog_tick())
+            self.assertFalse(self.tasks.waits_for_gpu(self.db.get('tasks', ident)))
+        with patch.object(main, 'last_person_activity', now - 4.5 * 3600):
+            # Running work may finish, but nothing new starts.
+            self.db.save('tasks', {'id': ident, 'status': 'running'})
+            self.assertFalse(await main.idle_watchdog_tick())
+            self.assertEqual(self.db.get('tasks', ident)['status'], 'running')
+            self.db.save('tasks', {'id': ident, 'status': 'queued'})
+            self.assertTrue((await self.api.get('/api/tasks/' + ident, headers=self.one)).json()['waiting_for_gpu'])
+            llm = SimpleNamespace(handle=self.gpu, get_config=lambda: {}, stop=AsyncMock(), status=AsyncMock(return_value=self.gpu))
+            with patch.object(main, '_get_llm_runtime', lambda: llm), patch.object(main, 'llm_runtime', llm):
+                refused = await self.api.post('/v1/chat/completions', headers=self.one, json={'messages': []})
+                self.assertEqual((refused.status_code, refused.json()['error']['code']), (503, 'llm_not_ready'))
+                self.assertTrue(await main.llm_idle_watchdog_tick())
+                llm.stop.assert_awaited_once()
+            # Work of a person keeps the GPU, waiting work of a program does not.
+            self.db.save('tasks', {'id': 'person', 'status': 'queued', 'owner_id': None})
+            self.assertFalse(await main.idle_watchdog_tick())
+            self.db.save('tasks', {'id': 'person', 'status': 'completed'})
+            stop.assert_not_awaited()
+            self.assertTrue(await main.idle_watchdog_tick())
+            stop.assert_awaited_once()
+            self.assertEqual(self.db.get('tasks', ident)['status'], 'queued')
+            with patch.object(main, 'settings', lambda: {'mode': 'persistent'}):
+                self.assertEqual(main.api_overtime(self.gpu, main.settings()), 0)
+        with patch.object(main, 'last_person_activity', now - 6 * 3600):
+            # An endless task is ended one hour later.
+            self.db.save('tasks', {'id': ident, 'status': 'running', 'stage': 'running'})
+            await main.idle_watchdog_tick()
+            self.assertTrue(self.db.get('tasks', ident)['cancel_requested'])
+
+    async def test_only_work_in_the_workbench_extends_the_allowance(self):
+        with patch.object(main, 'last_person_activity', 5.0):
+            await self.api.post('/api/tasks', headers=self.one, json=self.body)
+            await self.client.get('/api/tasks', headers=self.headers())
+            self.assertEqual(main.last_person_activity, 5.0)
+            wrong = await self.client.patch('/api/settings', headers=self.admin, json={'api_gpu_hours': 0})
+            self.assertEqual(wrong.status_code, 400, wrong.text)
+            self.assertGreater(main.last_person_activity, 5.0)
+
+    async def test_guesses_are_counted_per_network_and_the_list_stays_small(self):
+        async def guess(address):
+            return (await self.api.get('/api/tasks', headers={'Authorization': 'Bearer ds-guess', 'CF-Connecting-IP': address})).status_code
+        with self.assertLogs(public_api.log, 'WARNING') as logs:
+            codes = [await guess(f'2001:db8:1:2::{number:x}') for number in range(public_api.BAD_KEYS_PER_MINUTE + 1)]
+        self.assertEqual((codes[0], codes[-1], len(logs.output)), (401, 429, 1))
+        self.assertNotIn('ds-guess', logs.output[0])
+        self.assertEqual(await guess('2001:db8:1:3::1'), 401)
+        limiter = public_api.Limiter()
+        with patch.object(public_api.time, 'monotonic', return_value=100):
+            for number in range(50):
+                limiter.bad_key(str(number))
+        with patch.object(public_api.time, 'monotonic', return_value=200):
+            limiter.reject_flood('new')
+        self.assertLessEqual(len(limiter.calls), 1)
 
 
 if __name__ == '__main__':
