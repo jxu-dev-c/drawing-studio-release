@@ -711,7 +711,13 @@ async def create_key(request: Request):
 
 @app.delete('/api/keys/{key_id}')
 async def revoke_key(key_id: str):
+    if not db.get('keys', key_id):
+        raise HTTPException(404, '密钥不存在')
     db.save('keys', {'id': key_id, 'revoked': True})
+    # A leaked key must not leave work behind that starts with the next GPU.
+    for row in db.active_tasks():
+        if row.get('owner_id') == 'key:' + key_id:
+            await tasks.cancel(row['id'])
     return {'ok': True}
 
 
@@ -1818,7 +1824,7 @@ async def task_list(
 
 
 async def require_gpu():
-    # Checked before queueing, so a program does not wait for a GPU that nobody has started.
+    # For the administrator, who can start it. Programs queue instead.
     if runtime is None or (await runtime.status()).get('state') != 'ready':
         raise ApiError(503, 'gpu_not_ready', 'GPU 未开机。请管理员在工作台开机，就绪后再试')
 
@@ -1831,6 +1837,7 @@ def program_task(row, request):
     result = visible_task(row)
     key = db.get('keys', request.state.principal.session_id)
     result['done'] = row['status'] not in {'queued', 'running'}
+    result['waiting_for_gpu'] = tasks.waits_for_gpu(row)
     for item in result['results']:
         if isinstance(item, dict) and item.get('id'):
             item['download_url'] = signed_link(api_origin(request), key, item['id'])
@@ -1844,11 +1851,8 @@ async def submit_task(request: Request):
     if principal.method != 'key':
         row = await tasks.submit(body, principal=principal)
         return row if principal.admin else visible_task(row)
-
-    async def start():
-        await require_gpu()
-        return await tasks.submit(body, principal=principal)
-    row, _ = await submissions.submit(db, request, principal, fingerprint(['task', body]), start)
+    row = await submissions.submit(db, request, principal, fingerprint(['task', body]),
+                                   lambda: tasks.submit(body, principal=principal))
     return program_task(row, request)
 
 
@@ -2675,12 +2679,13 @@ async def image_generation(body, request, files=None, body_hash=None):
     principal = request.state.principal
     if principal.method == 'key':
         async def start():
-            await require_gpu()
             # A retry must not store its files again, so uploads wait until a new task is certain.
             for field, file in (files or {}).items():
                 params[field] = (await upload_image(request, file))['path']
             return await tasks.submit(params, principal=principal)
-        task, _ = await submissions.submit(db, request, principal, body_hash or fingerprint(['image', params]), start)
+        # Asking again while the GPU is off must not fill the queue with copies.
+        task = await submissions.submit(db, request, principal, body_hash or fingerprint(['image', params]), start,
+                                        joins=tasks.waits_for_gpu)
     else:
         await require_gpu()
         for field, file in (files or {}).items():
@@ -2690,6 +2695,9 @@ async def image_generation(body, request, files=None, body_hash=None):
     while task['status'] in {'queued', 'running'}:
         if time.monotonic() >= deadline:
             # Answer before Cloudflare gives up. The task goes on, and a retry finds it again.
+            if tasks.waits_for_gpu(task):
+                raise ApiError(408, 'waiting_for_gpu', 'GPU 未开机，任务已在排队，开机后自动开始。重试相同请求会继续等待这个任务，也可以用 task_id 查询',
+                               retry=True, headers={'Retry-After': '1'}, task_id=task['id'], status_url='/api/tasks/' + task['id'])
             raise ApiError(408, 'still_running', '任务仍在生成。重试相同请求会继续等待这个任务，不会重复生成，也可以用 task_id 查询',
                            retry=True, headers={'Retry-After': '1'}, task_id=task['id'], status_url='/api/tasks/' + task['id'])
         await asyncio.sleep(1)

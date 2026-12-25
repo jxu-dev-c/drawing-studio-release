@@ -130,8 +130,8 @@ class Submissions:
     def __init__(self):
         self.lock = asyncio.Lock()
 
-    async def submit(self, db, request, principal, body_hash, start):
-        """start() creates the task. Returns the task and whether it already existed."""
+    async def submit(self, db, request, principal, body_hash, start, joins=None):
+        """start() creates the task. joins(task) also accepts a plain repeat of the same request."""
         name = request.headers.get('idempotency-key', '')
         if len(name) > 255:
             raise ApiError(400, 'invalid_idempotency_key', 'Idempotency-Key 不能超过 255 个字符')
@@ -141,19 +141,22 @@ class Submissions:
         async with self.lock:
             now = time.time()
             record = db.get('submissions', ident)
-            if record and record['expires_at'] > now and (name or retried):
-                if record['body'] != body_hash:
+            running = db.active_tasks()
+            unfinished = {row['id'] for row in running}
+            # A task can wait for the GPU longer than the window, and must still be found.
+            if record and (record['expires_at'] > now or record['task_id'] in unfinished):
+                if name and record['body'] != body_hash:
                     raise ApiError(422, 'idempotency_key_reused', '此 Idempotency-Key 已用于另一个请求，请更换')
                 task = db.get('tasks', record['task_id'])
-                if task:
-                    return task, True
+                if task and (name or retried or (joins and joins(task))):
+                    return task
             for old in db.list('submissions'):
-                if old['expires_at'] <= now:
+                if old['expires_at'] <= now and old['task_id'] not in unfinished:
                     db.delete('submissions', old['id'])
-            active = sum(1 for row in db.active_tasks() if row.get('owner_id') == principal.owner_id)
+            active = sum(1 for row in running if row.get('owner_id') == principal.owner_id)
             if active >= ACTIVE_TASKS:
                 raise ApiError(429, 'too_many_active_tasks', f'同一密钥最多同时有 {ACTIVE_TASKS} 个未完成的任务，请等待或取消',
                                headers={'Retry-After': '15'}, retry=False)
             task = await start()
             db.save('submissions', {'id': ident, 'body': body_hash, 'task_id': task['id'], 'expires_at': now + RETRY_WINDOW})
-            return task, False
+            return task

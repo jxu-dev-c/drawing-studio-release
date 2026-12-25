@@ -2,7 +2,9 @@
 
 程序和大模型使用独立的 API 域名和 `ds-` 开头的 API Key。管理员在「设置 → API 密钥」创建和撤销密钥。撤销立即生效。
 
-每个密钥只能生图、调用 LLM、查看可用模型，以及读取自己的任务和作品。任何密钥都不能管理服务，也看不到其他密钥或成员的内容。GPU 需要管理员在工作台开机。
+每个密钥只能生图、调用 LLM、查看可用模型，以及读取自己的任务和作品。任何密钥都不能管理服务，也看不到其他密钥或成员的内容。
+
+**GPU 需要管理员在工作台开机。** 没开机时，图片和视频任务会照常接收并排队，开机后自动开始，等待时间没有上限。LLM 接口不能排队，会直接返回 `llm_not_ready`。
 
 ```sh
 export DRAWING_API="https://api.example.org"
@@ -30,6 +32,8 @@ curl -sSo result.png "DOWNLOAD_URL"
 - `download_url` 一小时内有效。过期后重新查询任务即可获得新链接。拿到链接的人都能下载，请勿公开。
 - `Idempotency-Key` 是自定义的唯一名称。网络中断后用相同名称和内容重试，会返回原任务，24 小时内不会重复生成。想再生成一次时换一个名称。
 - `GET /api/workflows` 列出工作流，`GET /api/models` 列出模型，`GET /api/availability` 查看 GPU 是否就绪。
+- 任务的 `waiting_for_gpu` 为 `true` 时，表示正在等待开机。此时请改为每隔几分钟查询一次，不要重复提交。
+- 撤销密钥会取消它所有未完成的任务。
 - 使用素材时，先以表单字段 `file` 上传到 `POST /api/uploads`，再把返回的 `path` 作为 `input_image` 提交，并设置 `"mode": "img2img"`。单次上传不超过 100 MB。
 - `POST /api/tasks/TASK_ID/cancel` 取消任务。
 
@@ -44,7 +48,7 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
 
 默认返回 `b64_json`。设置 `response_format="url"` 时返回一小时有效的链接。同一地址也支持 `images.edit`、`chat.completions`、`responses` 和 `embeddings`。
 
-图片接口最多等待 100 秒，然后返回 `408 still_running`。OpenAI SDK 会自动重试，并继续等待同一个任务，不会重复生成。`max_retries=5` 大约可以等待 10 分钟。其他客户端请设置 `Idempotency-Key` 后重试，或用返回的 `task_id` 改为异步查询。
+图片接口最多等待 100 秒，然后返回 `408 still_running`。OpenAI SDK 会自动重试，并继续等待同一个任务，不会重复生成。`max_retries=5` 大约可以等待 10 分钟。如果一直没有开机，最后返回 `408 waiting_for_gpu`，任务仍在队列中，可以用 `task_id` 取回结果。其他客户端请设置 `Idempotency-Key` 后重试，或用返回的 `task_id` 改为异步查询。
 
 ## 错误和限制
 
@@ -54,17 +58,17 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
 | --- | --- | --- |
 | 401 | `invalid_api_key` | 密钥无效或已撤销，不要重试 |
 | 403 | `forbidden`、`invalid_link` | 没有权限，或下载链接已失效 |
-| 408 | `still_running` | 任务仍在进行，重试相同请求或查询 `task_id` |
+| 408 | `still_running`、`waiting_for_gpu` | 任务仍在进行，或正在等待开机。重试相同请求或查询 `task_id` |
 | 422 | `idempotency_key_reused` | 同一名称用于不同内容，更换名称 |
 | 429 | `rate_limited`、`too_many_concurrent_requests`、`too_many_active_tasks` | 按 `Retry-After` 等待 |
 | 500 | `generation_failed` | 任务失败，修改参数后换一个 `Idempotency-Key` |
-| 503 | `gpu_not_ready`、`llm_not_ready` | GPU 未开机，请联系管理员 |
+| 503 | `llm_not_ready` | LLM 的 GPU 未开机，请联系管理员 |
 
 每个密钥每分钟最多 120 次请求，同时处理 8 个请求，最多有 4 个未完成的任务。JSON 请求不超过 32 MB。
 
 ## 给大模型使用的工具定义
 
-把下面两个函数接到上述第 1、2 步。提示大模型：提交后每隔几秒查询，直到 `done` 为 `true`；遇到 `gpu_not_ready` 时告诉用户，不要重复提交。
+把下面两个函数接到上述第 1、2 步。提示大模型：提交后每隔几秒查询，直到 `done` 为 `true`；`waiting_for_gpu` 为 `true` 时，告诉用户任务已排队、开机后会自动开始，不要重复提交。
 
 ```json
 [
@@ -84,7 +88,7 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
   },
   {
     "name": "get_image_task",
-    "description": "Check a task. When done is true and status is completed, results[].download_url holds the images. Calls GET /api/tasks/{id}.",
+    "description": "Check a task. If waiting_for_gpu is true, the task is queued until the owner starts the GPU. Do not submit it again. When done is true and status is completed, results[].download_url holds the images. Calls GET /api/tasks/{id}.",
     "parameters": {
       "type": "object",
       "properties": {"id": {"type": "string"}},

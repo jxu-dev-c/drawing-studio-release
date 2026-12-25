@@ -32,6 +32,7 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
         with_api._keys, with_api._fetched, with_api._last_attempt = self.access._keys, self.access._fetched, self.access._last_attempt
         self.gpu = {'state': 'ready'}
         runtime = SimpleNamespace(handle=self.gpu, status=AsyncMock(side_effect=lambda: self.gpu), lifecycle_lock=asyncio.Lock())
+        self.tasks.runtime = runtime
         patcher = patch.multiple(main, access=with_api, runtime=runtime,
                                  limiter=public_api.Limiter(), submissions=public_api.Submissions())
         patcher.start()
@@ -111,13 +112,71 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             CloudflareAccess({**test_access.CONFIG, 'api_host': test_access.CONFIG['host']})
 
-    async def test_gpu_off_is_a_code_and_starts_nothing(self):
+    async def test_tasks_wait_for_the_gpu_and_start_when_it_is_on(self):
         self.gpu['state'] = 'off'
-        for path in ('/api/tasks', '/v1/images/generations'):
-            response = await self.api.post(path, headers=self.one, json=self.body)
-            self.assertEqual((response.status_code, response.json()['error']['code']), (503, 'gpu_not_ready'))
-            self.assertEqual(response.headers['x-should-retry'], 'false')
-        self.assertEqual(self.db.list('tasks'), [])
+        started = []
+
+        async def execute(row, port=8188):
+            await self.tasks._ready(row['id'])
+            started.append(row['id'])
+            self.finish(row['id'])
+
+        self.tasks.gpu_recheck_seconds = 0.01
+        with patch.object(self.tasks, '_execute', execute):
+            await self.tasks.start()
+            self.addAsyncCleanup(self.tasks.stop)
+            row = (await self.api.post('/api/tasks', headers=self.one, json=self.body)).json()
+            self.assertEqual((row['status'], row['done'], row['waiting_for_gpu']), ('queued', False, True))
+            await asyncio.sleep(0.1)
+            self.assertEqual(started, [])
+            # A backend restart, for example an update, keeps the task waiting.
+            await self.tasks.stop()
+            await self.tasks.start()
+            # The saved state can be out of date for a moment. The task then goes back to the queue.
+            stale = AsyncMock(return_value={'state': 'off'})
+            with patch.object(main.runtime, 'status', stale):
+                self.gpu['state'] = 'ready'
+                async with asyncio.timeout(5):
+                    while not stale.await_count:
+                        await asyncio.sleep(0.01)
+                self.assertEqual(self.db.get('tasks', row['id'])['status'], 'queued')
+            async with asyncio.timeout(5):
+                while not started:
+                    await asyncio.sleep(0.01)
+            done = (await self.api.get('/api/tasks/' + row['id'], headers=self.one)).json()
+            self.assertEqual((done['status'], done['waiting_for_gpu'], started), ('completed', False, [row['id']]))
+
+    async def test_a_workbench_task_still_fails_at_once_without_a_gpu(self):
+        self.gpu['state'] = 'off'
+        await self.tasks.start()
+        self.addAsyncCleanup(self.tasks.stop)
+        row = (await self.client.post('/api/tasks', headers=self.alice, json=self.body)).json()
+        async with asyncio.timeout(5):
+            while self.db.get('tasks', row['id'])['status'] == 'queued':
+                await asyncio.sleep(0.01)
+        self.assertEqual(self.db.get('tasks', row['id'])['status'], 'failed')
+
+    async def test_image_requests_queue_once_while_the_gpu_is_off(self):
+        self.gpu['state'] = 'off'
+        with patch.object(main, 'IMAGE_WAIT_SECONDS', 0):
+            first, again = [(await self.api.post('/v1/images/generations', headers=self.one, json=self.body)) for _ in range(2)]
+            other = await self.api.post('/v1/images/generations', headers=self.one, json={**self.body, 'prompt': 'sea'})
+        self.assertEqual((first.status_code, first.json()['error']['code'], first.headers['x-should-retry']), (408, 'waiting_for_gpu', 'true'))
+        self.assertEqual(first.json()['error']['task_id'], again.json()['error']['task_id'])
+        self.assertNotEqual(first.json()['error']['task_id'], other.json()['error']['task_id'])
+        # A long wait outlives the retry window. The same request must still find its task.
+        late = time.time() + public_api.RETRY_WINDOW * 3
+        with patch.object(main, 'IMAGE_WAIT_SECONDS', 0), patch('backend.public_api.time.time', return_value=late):
+            later = await self.api.post('/v1/images/generations', headers=self.one, json=self.body)
+        self.assertEqual(later.json()['error']['task_id'], first.json()['error']['task_id'])
+
+    async def test_revoking_a_key_cancels_its_waiting_work_only(self):
+        self.gpu['state'] = 'off'
+        mine = (await self.api.post('/api/tasks', headers=self.one, json=self.body)).json()['id']
+        other = (await self.api.post('/api/tasks', headers=self.two, json=self.body)).json()['id']
+        await self.client.delete('/api/keys/' + self.rows[0]['id'], headers=self.admin)
+        self.assertEqual([self.db.get('tasks', t)['status'] for t in (mine, other)], ['cancelled', 'queued'])
+        self.assertEqual((await self.client.delete('/api/keys/missing', headers=self.admin)).status_code, 404)
 
     async def test_a_slow_image_answers_in_time_and_a_retry_joins_the_same_task(self):
         with patch.object(main, 'IMAGE_WAIT_SECONDS', 0):

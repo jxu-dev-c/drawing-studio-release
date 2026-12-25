@@ -73,6 +73,10 @@ def _parse_iso(ts):
         return None
 
 
+class GpuNotReady(RuntimeError):
+    pass
+
+
 class TaskCancelled(Exception):
     pass
 
@@ -83,6 +87,7 @@ class Tasks:
         self.drive, self.workflows, self.emit = drive, workflows, emit
         self.gallery, self.sync_model = gallery, sync_model
         self.poll_interval = poll_interval
+        self.gpu_recheck_seconds = 5.0
         self.worker_ports = (8188, 8189)
         self.workers = {}
         self.active_tasks = {p: None for p in self.worker_ports}
@@ -327,6 +332,7 @@ class Tasks:
         snapshot = json.loads(json.dumps(built["params"]))
         row = {"id": uuid.uuid4().hex, "status": "queued", "progress": 0,
                "owner_id": principal.owner_id if principal else None, "restricted_inputs": restricted,
+               "wait_for_gpu": bool(principal and principal.method == "key"),
                "params": snapshot, "media_kind": self._task_media_kind(snapshot, built["prompt"]),
                "results": [], "error": None, "created_at": now(),
                "prompt": built["prompt"], "workflow_hash": built["workflow_hash"],
@@ -402,6 +408,11 @@ class Tasks:
         elif any(str(item[1]) == prompt_id for item in queue.get("queue_pending", [])):
             await self._comfy_req(port, "POST", "/queue", json={"delete": [prompt_id]})
 
+    def waits_for_gpu(self, row):
+        """Programs cannot start the GPU, so their tasks stay queued until someone does."""
+        return bool(row.get("wait_for_gpu") and row.get("status") == "queued" and not row.get("prompt_id")
+                    and (getattr(self.runtime, "handle", None) or {}).get("state") != "ready")
+
     def _check_cancel(self, ident):
         row = self.db.get("tasks", ident)
         if ident in self.cancelled or (row and row.get("cancel_requested")):
@@ -452,7 +463,7 @@ class Tasks:
                     normal_candidates = []
                     for idx, tid in enumerate(self.pending_ids):
                         r = rows_map[tid]
-                        if r.get("prompt_id"):
+                        if r.get("prompt_id") or self.waits_for_gpu(r):
                             continue
                         if self._is_heavy_task(r):
                             if not normal_candidates:
@@ -480,7 +491,7 @@ class Tasks:
                     return ident, is_heavy
 
                 try:
-                    await asyncio.wait_for(self._cond.wait(), timeout=5.0 if port != 8188 else 30.0)
+                    await asyncio.wait_for(self._cond.wait(), timeout=self.gpu_recheck_seconds if port != 8188 or self.pending_ids else 30.0)
                 except asyncio.TimeoutError:
                     pass
         return None, False
@@ -516,6 +527,12 @@ class Tasks:
                 raise
             except Exception as exc:
                 row = self.db.get("tasks", ident)
+                if isinstance(exc, GpuNotReady) and row and row.get("wait_for_gpu") and row["status"] == "queued" and not row.get("prompt_id"):
+                    # The GPU went away between the check and the start. Nothing was sent, so keep waiting.
+                    async with self._cond:
+                        self.pending_ids.insert(0, ident)
+                    await asyncio.sleep(self.gpu_recheck_seconds)
+                    continue
                 err_msg = str(exc) or type(exc).__name__
                 if row:
                     metrics = await self._finish_metrics(row)
@@ -540,7 +557,7 @@ class Tasks:
             status = await self.runtime.status()
         self._check_cancel(ident)
         if status.get("state", status.get("status")) != "ready":
-            raise RuntimeError("GPU/ComfyUI 未就绪，请先开机: " + str(status.get("error") or status.get("state") or status.get("status")))
+            raise GpuNotReady("GPU/ComfyUI 未就绪，请先开机: " + str(status.get("error") or status.get("state") or status.get("status")))
         return status
 
     @staticmethod
