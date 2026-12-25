@@ -1,0 +1,38 @@
+# Tests on a real Mac, including installation and rollback. GitHub has few arm64 Macs and drops a
+# job after 15 minutes in the queue, so deployments do not wait for this. retry.yml repeats it.
+name: Mac
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: brew install --quiet ffmpeg shellcheck python@3.12
+      - run: shellcheck ops/macos/*.sh
+      - name: Install the locked versions that will be deployed
+        run: |
+          uv venv --python /opt/homebrew/bin/python3.12
+          uv pip install --require-hashes --only-binary :all: -r requirements.lock
+          uv pip install -r requirements-test.txt
+      - run: .venv/bin/python -m pytest -q backend
+      - name: Install, update and roll back the real services
+        run: bash ops/macos/test_service.sh
