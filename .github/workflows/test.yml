@@ -26,7 +26,7 @@ jobs:
           node-version: 22
       - run: npm ci
         working-directory: web
-      - run: node --test web/src/*.test.js
+      - run: node --test web/src/*.test.js ops/cloudflare/*.test.mjs
       - run: npm run build:demo
         working-directory: web
       - name: Build the site
@@ -48,13 +48,13 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-      - run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends ffmpeg
+      - run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends age ffmpeg
       - name: Install the locked versions that will be deployed
         run: |
           uv venv --python 3.12
           uv pip install --require-hashes --only-binary :all: -r requirements.lock
           uv pip install -r requirements-test.txt
-      - run: .venv/bin/python -m pytest -q backend
+      - run: .venv/bin/python -m pytest -q -rs backend
 
   bundle:
     # The backend that the home Mac installs. Built for Apple Silicon on Linux, where machines are free.
@@ -68,6 +68,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
+      - run: shellcheck ops/macos/*.sh
       - run: |
           DRAWING_BUILD_NUMBER="$(git rev-list --count HEAD)" bash ops/macos/stage.sh "$RUNNER_TEMP/stage"
           bash ops/macos/package.sh "$RUNNER_TEMP/stage" "$RUNNER_TEMP/release"

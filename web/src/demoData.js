@@ -712,6 +712,7 @@ export function createInitialDemoState(baseUrl = '/') {
       mode: 'temporary',
       comfy_workers: 1,
       idle_minutes: 60,
+      api_gpu_hours: 4,
       comfy_url: '',
       drive_configured: true,
       encryption_configured: true,

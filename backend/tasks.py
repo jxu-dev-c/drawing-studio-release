@@ -45,6 +45,7 @@ from .runtime import AdapterError
 from .workflows import WorkflowError, now, adapt_seedvr2, adapt_save_video, MODEL_LOADERS, combo_choices
 from .gallery import normalize_project_name, record_project
 from .media import run_video
+from .public_api import MAX_IMAGES
 
 log = logging.getLogger(__name__)
 TERMINAL = {"completed", "failed", "cancelled"}
@@ -88,6 +89,8 @@ class Tasks:
         self.gallery, self.sync_model = gallery, sync_model
         self.poll_interval = poll_interval
         self.gpu_recheck_seconds = 5.0
+        # True when programs have used the GPU alone for as long as they may.
+        self.api_paused = lambda: False
         self.worker_ports = (8188, 8189)
         self.workers = {}
         self.active_tasks = {p: None for p in self.worker_ports}
@@ -319,6 +322,9 @@ class Tasks:
             # A user cannot fall through to an arbitrary file already on the shared GPU.
             for node in built['prompt'].values():
                 cls = node['class_type']
+                count = node['inputs'].get('batch_size')
+                if 'Latent' in cls and isinstance(count, (int, float)) and count > MAX_IMAGES:
+                    raise WorkflowError(f"一次最多生成 {MAX_IMAGES} 张")
                 if cls not in ('LoadImage', 'LoadImageMask', 'LoadVideo'):
                     continue
                 is_video = cls == 'LoadVideo'
@@ -411,7 +417,7 @@ class Tasks:
     def waits_for_gpu(self, row):
         """Programs cannot start the GPU, so their tasks stay queued until someone does."""
         return bool(row.get("wait_for_gpu") and row.get("status") == "queued" and not row.get("prompt_id")
-                    and (getattr(self.runtime, "handle", None) or {}).get("state") != "ready")
+                    and ((getattr(self.runtime, "handle", None) or {}).get("state") != "ready" or self.api_paused()))
 
     def _check_cancel(self, ident):
         row = self.db.get("tasks", ident)

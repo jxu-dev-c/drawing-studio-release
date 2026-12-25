@@ -139,7 +139,7 @@ sudo lsof -nP -iTCP:8790 -sTCP:LISTEN
 
 | 步骤 | 说明 |
 | --- | --- |
-| 测试 | 网页和 Linux 后端测试必须通过，否则不会发布。macOS 测试另外运行，包括在一次性的 Mac 上真实安装、更新和回滚服务。它不阻止发布，失败时请尽快修复 |
+| 测试 | 全部在 Linux 上运行，必须通过才会发布。更新、回滚和断电恢复使用真实的 `update.sh` 测试，其中 launchd 等系统接口是模拟的 |
 | 后端 | 在 Linux 上用锁定的依赖为 Apple Silicon 打包为 `deploy-<编号>` Release，并[签名证明来源](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations)。编号是 `main` 的提交总数。保留最近 10 个 |
 | 网页 | 部署到 Cloudflare Workers，然后核对线上 `/privacy` 与构建文件一致 |
 | Mac | 每 2 分钟检查一次，只安装由本仓库 `main` 的 `deploy.yml` 签名、且比当前更新的版本 |
@@ -148,7 +148,7 @@ Mac 先下载并校验，等后端空闲后才切换。模型传输、GPU 开关
 
 新版本 90 秒内没有正常启动时，自动退回上一个版本，并等待下一次合并。数据库保持不变。只有旧版本也读不了新数据库时，才恢复切换前的副本。Mac 离线不影响 GitHub 上的部署结果，联网后直接更新到最新版本。
 
-GitHub 缺少 macOS 机器时，排队 15 分钟的测试会被丢弃。`retry.yml` 会自动重新运行，真正失败的测试不会重试。
+CI 不使用 Mac。修改 `ops/macos/` 后，合并前请在 Mac 上运行 `.venv/bin/python -m pytest backend/test_release.py backend/test_mac_deployment.py`。这会用 macOS 自带的命令再测一遍，不会改动已安装的服务。
 
 管理员可在「设置 → 版本」查看网页和后端的 commit、落后多少个提交及原因。
 
@@ -200,3 +200,33 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $DRAWING_API
 ```
 
 两个域名互不通用：API 域名只接受 API Key，忽略 Access 身份和 Cookie；工作台域名只接受 Access 身份。没有配置 `api_host` 时，密钥无法从公网使用。
+
+### 边缘防护
+
+后端自己会校验密钥和限流。下面的规则让 Cloudflare 先挡住明文请求、没有密钥的请求和单个地址的洪水攻击，不占用家里的带宽。全部在免费套餐内。
+
+创建一个只限该区域的临时 API Token，权限为 Zone Read、Zone WAF Write、Zone Settings Write，用完后删除。先查看差异，确认后再加 `--apply`：
+
+```sh
+export CLOUDFLARE_API_TOKEN=...
+node ops/cloudflare/protect.mjs --zone example.org --api-host api.example.org
+node ops/cloudflare/protect.mjs --zone example.org --api-host api.example.org --apply
+```
+
+- 脚本只管理名称以 `Drawing Studio:` 开头的规则，可以重复运行。要撤销时，在 Cloudflare 控制台停用对应规则。
+- 最低 TLS 1.2 和 HSTS 作用于该区域所有经过代理的主机。浏览器会记住 HSTS 六个月，应用前先确认这些主机都支持 HTTPS。
+- 免费套餐只有一条限流规则，按地址每 10 秒计数，因此只用来挡洪水攻击。每个密钥的精确限制在后端。
+- 不要开启 Bot Fight Mode。它会拦截程序，而且不能为 API 域名单独关闭。
+
+应用后，上面第一条命令应返回 403，`http://` 请求也应返回 403。
+
+### 费用上限
+
+| 项目 | 最坏情况 |
+| --- | --- |
+| Cloudflare 流量、WAF、Tunnel、Access | 免费套餐，不按请求收费。API 域名不经过 Worker |
+| R2 | 只存加密备份，不对外公开。API 请求不会读写 R2，备份脚本在 8 GB 时停止上传 |
+| Colab 计算单元 | API 不能开机。已经开机时，受「API 单独使用 GPU 的上限」约束。持久模式不受此限制 |
+| 家里 Mac 的磁盘 | 每个密钥每天有任务和上传限额。剩余空间低于 5 GB 时拒绝 API 上传 |
+
+密钥泄露时，在「设置 → API 密钥」中撤销。它的未完成任务会一起取消。

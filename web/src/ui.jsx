@@ -281,9 +281,9 @@ export function Fold({ title, children, open = false, memory }) {
   );
 }
 
-export function NumberField({ label, value, onChange, ...props }) {
+export function NumberField({ label, value, onChange, hint, ...props }) {
   return (
-    <Field label={label}>
+    <Field label={label} hint={hint}>
       <input
         type="number"
         step="any"

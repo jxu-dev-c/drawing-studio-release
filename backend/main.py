@@ -33,7 +33,8 @@ from .access import (
 from .media import save_media, video_busy
 from .database import Database
 from .public_api import (
-    IMAGE_WAIT_SECONDS, MAX_JSON_BYTES, ApiError, Limiter, Submissions, error_body, fingerprint, link_owner, signed_link,
+    GPU_OVERRUN_SECONDS, IMAGE_WAIT_SECONDS, UPLOAD_BYTES_PER_DAY, ApiError, BodyLimit, DailyQuota, Limiter, Submissions, body_limit,
+    check_storage, client_network, error_body, fingerprint, link_owner, signed_link, too_large,
 )
 from .auth import Auth, digest, password_hash, password_hash_async
 from .gallery import Gallery, normalize_project_name, record_project
@@ -71,6 +72,8 @@ runtime = llm_runtime = cu_ledger = drive = comfy = workflows = tasks = gallery 
 background = set()
 log = logging.getLogger(__name__)
 last_sync_activity = 0.0
+# The last time someone did something in the workbench. A restart counts as well.
+last_person_activity = time.time()
 
 
 def _active_runtimes_snapshot():
@@ -262,6 +265,7 @@ async def lifespan(app):
         allow_private_urls=os.environ.get('DRAWING_DOWNLOAD_ALLOW_PRIVATE', '').strip().lower() in {'1', 'true', 'yes'},
     )
     tasks = Tasks(db, runtime, comfy, drive, workflows, emit, gallery=gallery, sync_model=sync_model)
+    tasks.api_paused = lambda: api_overtime(getattr(runtime, 'handle', None), settings()) > 0
     await tasks.start()
     watchdog = spawn(idle_watchdog())
     spawn(gallery.resume_archives())
@@ -296,7 +300,7 @@ def still_valid(principal):
 
 def key_principal(connection):
     # Only the tunnel reaches the backend, and Cloudflare always replaces this header.
-    address = connection.headers.get('cf-connecting-ip') or (connection.client.host if connection.client else '') or 'unknown'
+    address = client_network(connection.headers.get('cf-connecting-ip') or (connection.client.host if connection.client else '') or 'unknown')
     limiter.reject_flood(address)
     try:
         if not connection.headers.get('authorization', '').startswith('Bearer '):
@@ -346,9 +350,13 @@ LOCAL_PUBLIC = {
     ('GET', '/api/oauth/colab/callback'), ('GET', '/api/oauth/drive/callback'),
 }
 
+# Added before authenticate(), so it runs after it and its error reaches the normal error handler.
+app.add_middleware(BodyLimit)
+
 
 @app.middleware('http')
 async def authenticate(request: Request, call_next):
+    global last_person_activity
     path = request.url.path
     static = request.method in ('GET', 'HEAD') and (
         path in {'/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'}
@@ -372,9 +380,16 @@ async def authenticate(request: Request, call_next):
                 limiter.enter(principal.session_id)
                 # ActiveRequests calls this after the last byte, so streamed answers count in full.
                 request.state.finished = partial(limiter.leave, principal.session_id)
+                # BodyLimit counts the bytes that arrive. The header only allows an earlier answer.
+                limit = request.state.body_limit = body_limit(path)
                 size = request.headers.get('content-length', '')
-                if 'application/json' in request.headers.get('content-type', '') and size.isdigit() and int(size) > MAX_JSON_BYTES:
-                    raise ApiError(413, 'request_too_large', 'JSON 请求不能超过 32 MB，请先上传素材')
+                if size.isascii() and size.isdigit() and int(size) > limit:
+                    raise too_large(limit)
+                if request.method == 'POST' and path in ('/api/uploads', '/v1/images/edits'):
+                    check_storage(DATA)
+                    DailyQuota(db, principal.session_id).check('upload_bytes', UPLOAD_BYTES_PER_DAY)
+            elif request.method not in ('GET', 'HEAD', 'OPTIONS'):
+                last_person_activity = time.time()
             if access and not api_host:
                 request.state.workbench_origin = access.origin
             if access and path == '/api/auth/login':
@@ -592,6 +607,7 @@ WRITABLE_SETTINGS_FIELDS = frozenset({
     'high_ram',
     'comfy_workers',
     'idle_minutes',
+    'api_gpu_hours',
     'comfy_url',
     'comfy_ref',
     'custom_nodes',
@@ -635,6 +651,14 @@ async def update_settings(request: Request):
         except (TypeError, ValueError) as exc:
             raise HTTPException(400, 'ComfyUI 并发数须为 1 或 2') from exc
         patch['comfy_workers'] = max(1, min(2, workers))
+    if 'api_gpu_hours' in patch:
+        try:
+            hours = float(patch['api_gpu_hours'])
+        except (TypeError, ValueError):
+            hours = 0
+        if not 1 <= hours <= 24:
+            raise HTTPException(400, 'API 单独使用 GPU 的上限须为 1 到 24 小时')
+        patch['api_gpu_hours'] = hours
     if patch:
         patch['id'] = 'main'
         db.save('settings', patch)
@@ -1031,6 +1055,32 @@ async def restart_comfy():
     return res
 
 
+def api_overtime(state, config, *, now=None):
+    """Seconds that programs alone have kept this GPU on beyond their allowance, or 0.
+
+    A person starts the GPU, but every API call counts as activity. Without this limit one
+    leaked key could prevent the idle shutdown until all compute units are used.
+    """
+    if (state or {}).get('state') != 'ready' or _effective_runtime_mode(state, config) == 'persistent':
+        return 0
+    try:
+        allowed = max(float(settings().get('api_gpu_hours', 4)) * 3600, float(config.get('idle_minutes', 60)) * 60)
+    except (TypeError, ValueError):
+        allowed = 4 * 3600
+    since = max(last_person_activity, float(state.get('ready_at') or 0))
+    return max(0, (time.time() if now is None else now) - since - allowed)
+
+
+async def end_api_overtime(overtime):
+    """Whether only waiting work of programs is left, so the GPU can stop. That work stays queued."""
+    if overtime > GPU_OVERRUN_SECONDS:
+        for row in db.active_tasks():
+            if row.get('wait_for_gpu') and not tasks.waits_for_gpu(row):
+                await tasks.cancel(row['id'])
+    return not (any(not tasks.waits_for_gpu(row) for row in db.active_tasks())
+                or any(lock.locked() for lock in sync_locks.values()) or any(not t.done() for t in sync_tasks.values()))
+
+
 def _has_active_gpu_work():
     has_active = db.active_task_count() > 0 if hasattr(db, 'active_task_count') else any(t['status'] in {'queued', 'running'} for t in db.list('tasks'))
     return has_active or any(lock.locked() for lock in sync_locks.values()) or any(not t.done() for t in sync_tasks.values())
@@ -1067,6 +1117,16 @@ async def idle_watchdog_tick(*, now=None):
     config = settings()
     if state.get('state') != 'ready' or _effective_runtime_mode(state, config) == 'persistent':
         return False
+    overtime = api_overtime(state, config, now=now)
+    if overtime:
+        if not await end_api_overtime(overtime):
+            return False
+        reason = 'API 单独使用 GPU 的时间已达上限，自动关机'
+        log.info('Idle watchdog stopping runtime: %s', reason)
+        await runtime.stop(reason=reason, trigger='idle_watchdog', require_ready=True)
+        _reset_gpu_model_states(reason='idle_watchdog', new_endpoint='')
+        _invalidate_task_caches()
+        return True
     if _has_active_gpu_work():
         return False
     try:
@@ -1175,6 +1235,11 @@ async def llm_idle_watchdog_tick(*, now=None):
         return False
     if int(getattr(llm_runtime, '_active_requests', 0) or 0) > 0:
         return False
+    if api_overtime(state, cfg, now=now):
+        reason = 'API 单独使用大模型的时间已达上限，自动关机'
+        log.info('Idle watchdog stopping LLM runtime: %s', reason)
+        await llm_runtime.stop(reason=reason, trigger='idle_watchdog', require_ready=True)
+        return True
     try:
         idle_minutes = float(cfg.get('idle_minutes', 60))
     except (TypeError, ValueError):
@@ -1210,6 +1275,7 @@ async def llm_idle_watchdog_tick(*, now=None):
 
 
 async def idle_watchdog():
+    global last_person_activity
     next_cleanup = 0
     while True:
         try:
@@ -1217,6 +1283,9 @@ async def idle_watchdog():
             if os.environ.get('DRAWING_SERVICE_CONFIG') and time.monotonic() >= next_cleanup:
                 next_cleanup = time.monotonic() + 300
                 await asyncio.to_thread(gallery.trim_private_cache)
+            # A long queue that someone started in the workbench still counts as their work.
+            if any(not row.get('wait_for_gpu') for row in db.active_tasks()):
+                last_person_activity = time.time()
             await idle_watchdog_tick()
             await llm_idle_watchdog_tick()
         except asyncio.CancelledError:
@@ -1894,6 +1963,8 @@ async def upload_image(request: Request, file: UploadFile = File(...)):
             raise HTTPException(400, '无法读取图片') from None
         if not mime or mimetypes.guess_type('image' + suffix)[0] != mime:
             suffix = mimetypes.guess_extension(mime or '') or '.png'
+    if request.state.principal.method == 'key':
+        DailyQuota(db, request.state.principal.session_id).add('upload_bytes', UPLOAD_BYTES_PER_DAY, file.size or 0)
     folder = DATA / 'uploads'
     folder.mkdir(exist_ok=True)
     filename = uuid.uuid4().hex + suffix
@@ -2583,8 +2654,12 @@ async def _llm_proxy_request(target_path: str, request: Request):
     rt = _get_llm_runtime()
     if rt.handle.get('state') != 'ready':
         return _llm_api_error('大模型服务未就绪，请先在「大模型」页启动 GPU', code='llm_not_ready', status=503)
+    if request.state.principal.method == 'key' and api_overtime(rt.handle, rt.get_config()):
+        return _llm_api_error('API 单独使用大模型的时间已达上限，请在工作台操作一次后再试', code='llm_not_ready', status=503)
     try:
         body = await request.json()
+    except StarletteHTTPException:
+        raise
     except Exception:
         return api_error('请求体必须是有效的 JSON', 'invalid_json', 400)
     if not isinstance(body, dict):
