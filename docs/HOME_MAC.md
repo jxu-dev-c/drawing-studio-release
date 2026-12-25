@@ -139,7 +139,7 @@ sudo lsof -nP -iTCP:8790 -sTCP:LISTEN
 
 | 步骤 | 说明 |
 | --- | --- |
-| 测试 | 网页和 Linux 后端测试必须通过，否则不会发布。macOS 测试另外运行，包括在一次性的 Mac 上真实安装、更新和回滚服务。它不阻止发布，失败时请尽快修复 |
+| 测试 | 全部在 Linux 上运行，必须通过才会发布。更新、回滚和断电恢复使用真实的 `update.sh` 测试，其中 launchd 等系统接口是模拟的 |
 | 后端 | 在 Linux 上用锁定的依赖为 Apple Silicon 打包为 `deploy-<编号>` Release，并[签名证明来源](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations)。编号是 `main` 的提交总数。保留最近 10 个 |
 | 网页 | 部署到 Cloudflare Workers，然后核对线上 `/privacy` 与构建文件一致 |
 | Mac | 每 2 分钟检查一次，只安装由本仓库 `main` 的 `deploy.yml` 签名、且比当前更新的版本 |
@@ -148,7 +148,7 @@ Mac 先下载并校验，等后端空闲后才切换。模型传输、GPU 开关
 
 新版本 90 秒内没有正常启动时，自动退回上一个版本，并等待下一次合并。数据库保持不变。只有旧版本也读不了新数据库时，才恢复切换前的副本。Mac 离线不影响 GitHub 上的部署结果，联网后直接更新到最新版本。
 
-GitHub 缺少 macOS 机器时，排队 15 分钟的测试会被丢弃。`retry.yml` 会自动重新运行，真正失败的测试不会重试。
+CI 不使用 Mac。修改 `ops/macos/` 后，合并前请在 Mac 上运行 `.venv/bin/python -m pytest backend/test_release.py backend/test_mac_deployment.py`。这会用 macOS 自带的命令再测一遍，不会改动已安装的服务。
 
 管理员可在「设置 → 版本」查看网页和后端的 commit、落后多少个提交及原因。
 

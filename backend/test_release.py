@@ -120,11 +120,26 @@ curl() {
   tee -a "$REMOTE/curl-options" | grep "X-Drawing-Control: $(jq -r .token "$base/data/control.json")" >/dev/null || return 22
   jq -c --argjson blockers "$(cat "$REMOTE/blockers" 2>/dev/null || echo '[]')" '{ok: true, number, blockers: $blockers}' "$base/app/release.json"
 }
+if [[ "$(uname)" != Darwin ]]; then
+  # The Linux spelling of the options that only the macOS tools have.
+  shlock() { ! { [[ -e "$2" ]] && kill -0 "$(cat "$2")" 2>/dev/null; } && echo "$4" >"$2"; }
+  mv() { if [[ "$1" == -fh ]]; then shift; command mv -fT "$@"; else command mv "$@"; fi; }
+  # Links have no mode of their own on Linux.
+  chmod() { case "$1" in -h) ;; -RP) shift; command chmod -R "$@" ;; *) command chmod "$@" ;; esac; }
+  find() { [[ "$*" == *'-exec chmod -h'* ]] || command find "$@"; }
+  xargs() { # -0 -J % cp -pc % TARGET
+    if [[ "$2" != -J ]]; then command xargs "$@"; return; fi
+    local files
+    mapfile -d '' files
+    cp -p "${files[@]}" "${@: -1}"
+  }
+  # update.sh runs this one in a second shell.
+  export -f xargs
+fi
 main
 '''
 
 
-@unittest.skipUnless(sys.platform == 'darwin', 'The updater uses macOS tools')
 class UpdaterTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -185,7 +200,7 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual((self.active(), self.restarted), ('5', True))
         self.assertEqual((self.base / 'app/bin').resolve(), (self.base / 'bin').resolve())
         # The service account must be able to read the links themselves on macOS.
-        for link in ('app', 'releases/5/bin'):
+        for link in ('app', 'releases/5/bin') if sys.platform == 'darwin' else ():
             self.assertEqual((self.base / link).lstat().st_mode & 0o777, 0o755, link)
         self.assertFalse((self.base / 'data/.before-update').exists())
         self.publish(6, backend='5')
