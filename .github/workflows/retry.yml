@@ -1,10 +1,10 @@
-# GitHub drops a job when no Mac is free for 15 minutes. Run such a deployment again, so that a
-# merge still goes live without anyone watching. Real failures are never repeated.
-name: Retry deployment
+# GitHub drops a job when no Mac is free for 15 minutes. Run those tests again until they get one.
+# Real failures are never repeated.
+name: Retry Mac tests
 
 on:
   workflow_run:
-    workflows: [Deploy]
+    workflows: [Mac]
     types: [completed]
 
 permissions: {}
@@ -24,7 +24,7 @@ jobs:
     steps:
       - run: |
           if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$COMMIT" ]]; then
-            echo "A newer commit has its own deployment"; exit 0
+            echo "Not the newest commit on main"; exit 0
           fi
           # A dropped job never got a runner and ran no step.
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" --paginate \
