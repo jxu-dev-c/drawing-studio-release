@@ -14,6 +14,7 @@ import httpx
 from fastapi import HTTPException
 
 from .database import task_summary
+from .public_api import API_ROUTES
 
 
 @dataclass(frozen=True)
@@ -47,16 +48,21 @@ def _emails(values):
 class CloudflareAccess:
     def __init__(self, config):
         self.host = config['host'].lower()
+        # Optional second hostname for programs. It accepts only API keys, the workbench only Access.
+        self.api_host = (config.get('api_host') or '').lower()
         team = config['team_domain'].lower()
         self.audience = config['audience'].strip()
         self.allowed = _emails(config['allowed_emails'])
         self.admins = _emails(config.get('admin_emails', []))
-        if (not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+){2,}', self.host)
+        hostname = r'[a-z0-9-]+(?:\.[a-z0-9-]+){2,}'
+        if (not re.fullmatch(hostname, self.host) or self.api_host == self.host
+                or (self.api_host and not re.fullmatch(hostname, self.api_host))
                 or not re.fullmatch(r'[a-z0-9-]+\.cloudflareaccess\.com', team)
                 or not self.allowed or not self.audience or not self.admins <= self.allowed):
             raise ValueError('Invalid Access configuration. Admins must also be allowlisted.')
         self.issuer = 'https://' + team
         self.origin = 'https://' + self.host
+        self.api_origin = 'https://' + self.api_host if self.api_host else ''
         self._keys = {}
         self._refresh = asyncio.Lock()
         self._fetched = float('-inf')
@@ -71,6 +77,9 @@ class CloudflareAccess:
         if mode != 'access' or not path:
             raise ValueError('Set DRAWING_AUTH_MODE=access and DRAWING_SERVICE_CONFIG together')
         return cls(json.loads(Path(path).read_text(encoding='utf-8')))
+
+    def is_api(self, connection):
+        return bool(self.api_host) and [v.lower() for v in connection.headers.getlist('host')] == [self.api_host]
 
     async def _signing_key(self, kid):
         import jwt
@@ -146,21 +155,10 @@ USER_ROUTES = {
     'DELETE': frozenset({'/api/gallery/{image_id}'}),
 }
 
-# Existing local API keys can still call inference. No key can administer the service.
-KEY_ROUTES = {
-    'GET': frozenset({'/v1/models', '/v1/models/{model_id:path}', '/api/llm/v1/models', '/api/llm/v1/models/{model_id:path}'}),
-    'POST': frozenset({'/v1/images/generations', '/v1/images/edits'} | {
-        prefix + route for prefix in ('/v1', '/api/llm/v1')
-        for route in ('/chat/completions', '/completions', '/embeddings', '/responses', '/responses/input_tokens')
-    }),
-}
-
-
 def authorize(principal, method, route, params, db):
     if principal.admin:
         return
-    if route not in USER_ROUTES.get(method, ()) and not (
-            principal.method == 'key' and route in KEY_ROUTES.get(method, ())):
+    if route not in (API_ROUTES if principal.method == 'key' else USER_ROUTES).get(method, ()):
         raise HTTPException(403, '需要管理员权限')
     for key, kind in (('task_id', 'tasks'), ('image_id', 'gallery'), ('filename', 'uploads')):
         if key in params:

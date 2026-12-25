@@ -13,7 +13,7 @@
 
 [核心理念](#设计理念) · [6 大工作台](#6-大工作台) · [界面预览](#界面预览) · [快速部署](#快速部署) · [算力与性能参考](#算力与性能参考) · [系统架构](#系统架构) · [API 与 CLI](#api-与-cli-使用示例)
 
-[Cloudflare 与家用 Mac 部署、备份与自动更新](./docs/HOME_MAC.md)
+[Cloudflare 与家用 Mac 部署、备份与自动更新](./docs/HOME_MAC.md) · [API 调用说明](./docs/API.md)
 
 <br />
 
@@ -262,6 +262,7 @@ result = client.images.generate(
 export DRAWING_URL="http://127.0.0.1:8790"
 export DRAWING_API_KEY="ds-your-api-key"
 
+# 下模和部署脚本需要管理员权限，请在本地开发环境改用 DRAWING_PASSWORD。API Key 只能提交任务。
 # 1. 一键按工作流缺模或套装直接下模到 Google Drive（支持断点/镜像/SHA-256 校验）
 python3 ops/download_models.py --workflow moss-sft --mode auto --wait
 python3 ops/download_models.py --pack qwen4-l4-ninfer --hf-mirror --wait

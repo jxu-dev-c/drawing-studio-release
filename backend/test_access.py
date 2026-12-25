@@ -332,7 +332,9 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code, 200)
             self.assertEqual((await self.client.get('/api/auth/status')).json()['role'], 'admin')
             keys = [{'Authorization': 'Bearer ' + self.auth.key(name)['key']} for name in ('first', 'second')]
-            task = await self.client.post('/api/tasks', headers=keys[0], json={'model': 'model1', 'prompt': 'key task'})
+            ready = SimpleNamespace(handle={'state': 'ready'}, status=AsyncMock(return_value={'state': 'ready'}))
+            with patch.object(main, 'runtime', ready):
+                task = await self.client.post('/api/tasks', headers=keys[0], json={'model': 'model1', 'prompt': 'key task'})
             self.assertEqual(task.status_code, 202)
             self.assertEqual((await self.client.get('/api/tasks', headers=keys[1])).json(), [])
             self.assertEqual((await self.client.get('/api/keys', headers=keys[0])).status_code, 403)

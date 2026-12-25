@@ -4,7 +4,7 @@
 
 ## 1. 准备工作台
 
-1. 在已启用 Zero Trust 的免费区域内准备一个未使用的主机名。先配置下文的 Access 应用，再创建代理 DNS 记录。使用单独的远程管理 Tunnel，保管好连接令牌。只为工作台创建指向该 Tunnel 的代理 CNAME。另一个供程序使用的域名留到 #3 开放。
+1. 在已启用 Zero Trust 的免费区域内准备一个未使用的主机名。先配置下文的 Access 应用，再创建代理 DNS 记录。使用单独的远程管理 Tunnel，保管好连接令牌。只为工作台创建指向该 Tunnel 的代理 CNAME。供程序使用的 API 域名见[第 7 节](#7-api-域名)。
 2. 配置 Tunnel 的第一个 ingress 为工作台主机，路径正则为 `^/(api|comfy|v1)(/.*)?$`，服务为 `http://127.0.0.1:8790`，保留原始 Host，开启 **Protect with Access**，填入团队名和工作台应用的 AUD。末条规则返回 `http_status:404`。禁止局域网监听和路由器端口映射。只在本机防火墙上允许必要的出站连接。
 3. 在该主机启用 HTTPS、WebSockets，动态路径设置为绕过缓存。不要设置 Cache Everything。用无痕窗口验证媒体在退出后无法读取。避免在 URL、日志和截图中暴露令牌、邮箱、真实域名或 OAuth 授权码。
 4. 将 Google Web 客户端登记的隐私页设为 `https://<host>/privacy`，回调为同一主机下的 `/api/oauth/colab/callback` 和 `/api/oauth/drive/callback`。发布 OAuth 应用以免使用测试期短效授权。凭据单独传输。
@@ -51,7 +51,7 @@ npx cf deploy ../../web/dist
 
 修改名单时，先在 Access 删除不再允许的账号并[撤销会话](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/)。在维护窗口更新 Mac 的配置，保持 `root:_drawingstudio` 和 0640 权限，重启本应用后端。新增成员最后才加入 Access。退出时后端禁用本次凭证，再跳转到 Cloudflare 的退出页。共享设备上也要关闭工作台和 ComfyUI 标签页。
 
-本地开发使用独立数据目录，取消设置上述两个环境变量，沿用密码登录。开发环境的 API Key 仅能以普通成员身份使用允许的接口，每个 Key 的任务和作品独立。程序专用域名将在 #3 配置。生产环境不转发此域名。
+本地开发使用独立数据目录，取消设置上述两个环境变量，沿用密码登录。开发环境的 API Key 仅能以普通成员身份使用允许的接口，每个 Key 的任务和作品独立。生产环境的 API Key 只能用于 [API 域名](#7-api-域名)，工作台域名不接受 API Key。
 
 ## 2. 配置私有备份
 
@@ -148,6 +148,8 @@ Mac 先下载并校验，等后端空闲后才切换。模型传输、GPU 开关
 
 新版本 90 秒内没有正常启动时，自动退回上一个版本，并等待下一次合并。数据库保持不变。只有旧版本也读不了新数据库时，才恢复切换前的副本。Mac 离线不影响 GitHub 上的部署结果，联网后直接更新到最新版本。
 
+GitHub 缺少 macOS 机器时，排队 15 分钟的任务会被丢弃。`retry.yml` 会自动重新运行这类部署，测试失败的部署不会重试。
+
 管理员可在「设置 → 版本」查看网页和后端的 commit、落后多少个提交及原因。
 
 ### 首次启用
@@ -180,3 +182,21 @@ Mac 先下载并校验，等后端空闲后才切换。模型传输、GPU 开关
 - 立即检查：`sudo launchctl kickstart system/org.drawingstudio.updater`。暂停更新：`sudo launchctl bootout system/org.drawingstudio.updater`，恢复时对同名 plist 执行 `sudo launchctl bootstrap system <plist>`。
 - 撤销改动时，在 `main` 上提交 revert。Mac 不会安装编号更小的旧版本。改写 `main` 历史会让编号变小，更新会停止，直到编号重新超过当前版本。
 - 依赖版本固定在 `requirements.lock`。修改 `requirements.txt` 后，用文件开头的命令重新生成。
+
+## 7. API 域名
+
+程序和大模型使用另一个一级子域名，不经过 Access 登录页，由后端校验 API Key。调用方法见 [API 调用说明](./API.md)。
+
+1. 在同一个 Tunnel 的末条 404 规则之前添加 ingress：主机为 API 域名，路径正则为 `^/(api|v1)(/.*)?$`，服务为 `http://127.0.0.1:8790`，保留原始 Host。**不要**开启 Protect with Access。
+2. 在 `/Library/DrawingStudio/config/service.json` 中添加 `"api_host": "api.example.org"`，保持 `root:_drawingstudio` 和 0640 权限，重启后端。
+3. 最后创建指向该 Tunnel 的代理 CNAME。为该主机设置绕过缓存。不要为它创建 Access 应用或 Worker 路由。
+4. 如果区域启用了 Bot Fight Mode 或浏览器完整性检查，它们可能拦截脚本。用下面的命令在外部网络验证。
+
+```sh
+curl -sS -o /dev/null -w '%{http_code}\n' https://api.example.org/api/tasks                    # 401
+curl -sS -o /dev/null -w '%{http_code}\n' https://api.example.org/                             # 404
+curl -sS -H "Authorization: Bearer $DRAWING_API_KEY" https://api.example.org/api/availability
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $DRAWING_API_KEY" https://api.example.org/api/settings  # 403
+```
+
+两个域名互不通用：API 域名只接受 API Key，忽略 Access 身份和 Cookie；工作台域名只接受 Access 身份。没有配置 `api_host` 时，密钥无法从公网使用。

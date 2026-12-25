@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import copy
+import hashlib
 import html
 import inspect
 import json
@@ -15,12 +16,14 @@ import uuid
 import weakref
 import zipfile
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, File, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import HTTPConnection
 
 from .access import (
@@ -29,6 +32,9 @@ from .access import (
 )
 from .media import save_media, video_busy
 from .database import Database
+from .public_api import (
+    IMAGE_WAIT_SECONDS, MAX_JSON_BYTES, ApiError, Limiter, Submissions, error_body, fingerprint, link_owner, signed_link,
+)
 from .auth import Auth, digest, password_hash, password_hash_async
 from .gallery import Gallery, normalize_project_name, record_project
 from .release import API_LEVEL, ActiveRequests, Release
@@ -58,6 +64,8 @@ if not initial:
     db.save('settings', initial)
 auth = Auth(db)
 release = Release(ROOT, DATA)
+limiter = Limiter()
+submissions = Submissions()
 listeners = set()
 runtime = llm_runtime = cu_ledger = drive = comfy = workflows = tasks = gallery = oauth_flows = model_downloader = None
 background = set()
@@ -286,17 +294,33 @@ def still_valid(principal):
     return auth.sessions.get(principal.session_id, 0) > time.time()
 
 
+def key_principal(connection):
+    # Only the tunnel reaches the backend, and Cloudflare always replaces this header.
+    address = connection.headers.get('cf-connecting-ip') or (connection.client.host if connection.client else '') or 'unknown'
+    limiter.reject_flood(address)
+    try:
+        if not connection.headers.get('authorization', '').startswith('Bearer '):
+            raise HTTPException(401, '')
+        key_id = auth.check(connection)
+    except HTTPException:
+        limiter.bad_key(address)
+        raise ApiError(401, 'invalid_api_key', 'API Key 无效或已撤销', headers={'WWW-Authenticate': 'Bearer'}) from None
+    return Principal('key:' + key_id, 'user', 'key', session_id=key_id)
+
+
 async def identify(connection):
+    if access and access.is_api(connection):
+        return key_principal(connection)
     if access:
         principal = await access.verify(connection)
         if not still_valid(principal):
             raise HTTPException(401, '登录已过期，请重新登录')
         return principal
-    local = auth.check(connection)
-    if local == 'session':
-        session_id = digest(connection.cookies.get('drawing_session', ''))
-        return Principal('local', 'admin', 'password', auth.sessions.get(session_id), session_id)
-    return Principal('key:' + local, 'user', 'key', session_id=local)
+    if connection.headers.get('authorization', '').startswith('Bearer '):
+        return key_principal(connection)
+    auth.check(connection)
+    session_id = digest(connection.cookies.get('drawing_session', ''))
+    return Principal('local', 'admin', 'password', auth.sessions.get(session_id), session_id)
 
 
 async def require_permission(connection: HTTPConnection):
@@ -329,26 +353,44 @@ async def authenticate(request: Request, call_next):
     static = request.method in ('GET', 'HEAD') and (
         path in {'/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'}
         or path.startswith('/assets/'))
+    api_host = bool(access and access.is_api(request))
+    if api_host and not path.startswith(('/api/', '/v1/')):
+        return JSONResponse({'detail': 'Not Found'}, status_code=404, headers={'Cache-Control': 'no-store'})
     public = (request.method, path) == ('GET', '/privacy') or (
         (request.method, path) == ('GET', '/api/system/ready') and release.is_updater(request))
     principal = None
     if not public and (access or ((request.method, path) not in LOCAL_PUBLIC and not static)):
         try:
-            principal = request.state.principal = await identify(request)
-            if access:
+            signer = None
+            if (api_host or not access) and request.method == 'GET' and path.startswith('/v1/images/') and path.endswith('/content'):
+                signer = link_owner(db, path.split('/')[3], request.query_params)
+                if not signer:
+                    raise ApiError(403, 'invalid_link', '链接无效或已过期，请重新查询任务获取新链接')
+            principal = request.state.principal = (
+                Principal('key:' + signer['id'], 'user', 'key', session_id=signer['id']) if signer else await identify(request))
+            if principal.method == 'key':
+                limiter.enter(principal.session_id)
+                # ActiveRequests calls this after the last byte, so streamed answers count in full.
+                request.state.finished = partial(limiter.leave, principal.session_id)
+                size = request.headers.get('content-length', '')
+                if 'application/json' in request.headers.get('content-type', '') and size.isdigit() and int(size) > MAX_JSON_BYTES:
+                    raise ApiError(413, 'request_too_large', 'JSON 请求不能超过 32 MB，请先上传素材')
+            if access and not api_host:
                 request.state.workbench_origin = access.origin
             if access and path == '/api/auth/login':
                 raise HTTPException(403, '生产环境已关闭密码登录')
             if not principal.admin and not static and not path.startswith(('/api/', '/v1/')):
                 raise HTTPException(403, '需要管理员权限')
         except HTTPException as exc:
-            return JSONResponse({'detail': exc.detail, 'mode': 'access' if access else 'local'},
+            body = error_body(exc.detail, exc.code, exc.status_code) if isinstance(exc, ApiError) else {'detail': exc.detail}
+            return JSONResponse({**body, 'mode': 'access' if access else 'local'},
                                 status_code=exc.status_code, headers={'Cache-Control': 'private, no-store', **(exc.headers or {})})
     started = time.monotonic()
     response = await call_next(request)
     if path.startswith(('/v1/', '/api/llm/v1/')):
         db.save('requests', {'path': path, 'status': response.status_code, 'duration': round(time.monotonic() - started, 3),
                              'key_id': principal.session_id if principal and principal.method == 'key' else ''})
+        db.trim('requests', 2000)
     if access and not public:
         response.headers['Cache-Control'] = 'private, no-store, no-transform'
         response.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
@@ -360,14 +402,30 @@ async def authenticate(request: Request, call_next):
 app.add_middleware(ActiveRequests)
 
 
+def error_response(request, message, status, code=None, headers=None, details=None):
+    principal = getattr(request.state, 'principal', None)
+    body = {'detail': message}
+    # Programs always get a code. The workbench keeps its existing format.
+    if code or (principal and principal.method == 'key'):
+        fallback = {400: 'invalid_request', 401: 'invalid_api_key', 403: 'forbidden', 404: 'not_found', 503: 'unavailable'}
+        text = message if isinstance(message, str) else json.dumps(message, ensure_ascii=False)
+        body = error_body(text, code or fallback.get(status, 'error'), status, **(details or {}))
+    return JSONResponse(body, status_code=status, headers=headers)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request, exc):
+    return error_response(request, exc.detail, exc.status_code, getattr(exc, 'code', None), exc.headers, getattr(exc, 'details', None))
+
+
 @app.exception_handler(ValueError)
 async def invalid_value(request, exc):
-    return JSONResponse({'detail': str(exc)}, status_code=400)
+    return error_response(request, str(exc), 400)
 
 
 @app.exception_handler(RuntimeError)
 async def runtime_error(request, exc):
-    return JSONResponse({'detail': str(exc)}, status_code=503)
+    return error_response(request, str(exc), 503)
 
 
 @app.get('/api/health')
@@ -382,7 +440,8 @@ async def auth_status(request: Request):
     except HTTPException:
         return {'authenticated': False, 'mode': 'local', 'api_level': API_LEVEL}
     return {'authenticated': True, 'mode': 'access' if access else 'local', 'role': principal.role,
-            'user_id': principal.owner_id, 'expires_at': principal.expires_at, 'api_level': API_LEVEL}
+            'user_id': principal.owner_id, 'expires_at': principal.expires_at, 'api_level': API_LEVEL,
+            **({'api_origin': access.api_origin} if access and principal.admin else {})}
 
 
 def restart_blockers():
@@ -652,7 +711,13 @@ async def create_key(request: Request):
 
 @app.delete('/api/keys/{key_id}')
 async def revoke_key(key_id: str):
+    if not db.get('keys', key_id):
+        raise HTTPException(404, '密钥不存在')
     db.save('keys', {'id': key_id, 'revoked': True})
+    # A leaked key must not leave work behind that starts with the next GPU.
+    for row in db.active_tasks():
+        if row.get('owner_id') == 'key:' + key_id:
+            await tasks.cancel(row['id'])
     return {'ok': True}
 
 
@@ -1758,11 +1823,37 @@ async def task_list(
     return visible if principal.admin else visible_list(visible, visible_task)
 
 
+async def require_gpu():
+    # For the administrator, who can start it. Programs queue instead.
+    if runtime is None or (await runtime.status()).get('state') != 'ready':
+        raise ApiError(503, 'gpu_not_ready', 'GPU 未开机。请管理员在工作台开机，就绪后再试')
+
+
+def api_origin(request):
+    return access.api_origin if access else str(request.base_url).rstrip('/')
+
+
+def program_task(row, request):
+    result = visible_task(row)
+    key = db.get('keys', request.state.principal.session_id)
+    result['done'] = row['status'] not in {'queued', 'running'}
+    result['waiting_for_gpu'] = tasks.waits_for_gpu(row)
+    for item in result['results']:
+        if isinstance(item, dict) and item.get('id'):
+            item['download_url'] = signed_link(api_origin(request), key, item['id'])
+    return result
+
+
 @app.post('/api/tasks', status_code=202)
 async def submit_task(request: Request):
     principal = request.state.principal
-    row = await tasks.submit(await request.json(), principal=principal)
-    return row if principal.admin else visible_task(row)
+    body = await request.json()
+    if principal.method != 'key':
+        row = await tasks.submit(body, principal=principal)
+        return row if principal.admin else visible_task(row)
+    row = await submissions.submit(db, request, principal, fingerprint(['task', body]),
+                                   lambda: tasks.submit(body, principal=principal))
+    return program_task(row, request)
 
 
 @app.get('/api/tasks/{task_id}')
@@ -1770,6 +1861,8 @@ async def task_status(task_id: str, request: Request):
     row = db.get('tasks', task_id)
     if not row:
         raise HTTPException(404, '任务不存在')
+    if request.state.principal.method == 'key':
+        return program_task(row, request)
     return row if request.state.principal.admin else visible_task(row)
 
 
@@ -2577,30 +2670,62 @@ def api_error(message, code, status):
     return JSONResponse({'error': {'message': message, 'type': 'invalid_request_error', 'code': code}}, status_code=status)
 
 
-async def image_generation(body, request):
-    if (await runtime.status()).get('state') != 'ready':
-        return api_error('GPU 离线，请在机器页开机并等待就绪', 'gpu_not_ready', 503)
+async def image_generation(body, request, files=None, body_hash=None):
     params = dict(body.get('comfy') or {})
     params.update({k: body[k] for k in ('model', 'prompt', 'n', 'size') if k in body})
     for k in ('input_image', 'mask', 'mode', 'project', 'album'):
         if body.get(k):
             params[k] = body[k]
-    task = await tasks.submit(params, principal=request.state.principal)
+    principal = request.state.principal
+    if principal.method == 'key':
+        async def start():
+            # A retry must not store its files again, so uploads wait until a new task is certain.
+            for field, file in (files or {}).items():
+                params[field] = (await upload_image(request, file))['path']
+            return await tasks.submit(params, principal=principal)
+        # Asking again while the GPU is off must not fill the queue with copies.
+        task = await submissions.submit(db, request, principal, body_hash or fingerprint(['image', params]), start,
+                                        joins=tasks.waits_for_gpu)
+    else:
+        await require_gpu()
+        for field, file in (files or {}).items():
+            params[field] = (await upload_image(request, file))['path']
+        task = await tasks.submit(params, principal=principal)
+    deadline = time.monotonic() + IMAGE_WAIT_SECONDS
     while task['status'] in {'queued', 'running'}:
+        if time.monotonic() >= deadline:
+            # Answer before Cloudflare gives up. The task goes on, and a retry finds it again.
+            if tasks.waits_for_gpu(task):
+                raise ApiError(408, 'waiting_for_gpu', 'GPU 未开机，任务已在排队，开机后自动开始。重试相同请求会继续等待这个任务，也可以用 task_id 查询',
+                               retry=True, headers={'Retry-After': '1'}, task_id=task['id'], status_url='/api/tasks/' + task['id'])
+            raise ApiError(408, 'still_running', '任务仍在生成。重试相同请求会继续等待这个任务，不会重复生成，也可以用 task_id 查询',
+                           retry=True, headers={'Retry-After': '1'}, task_id=task['id'], status_url='/api/tasks/' + task['id'])
         await asyncio.sleep(1)
         task = db.get('tasks', task['id'])
+        if not task:
+            raise ApiError(404, 'task_deleted', '任务已被删除')
     if task['status'] != 'completed':
-        return api_error(task.get('error') or task['status'], 'generation_failed', 500)
+        message = '任务失败，请检查参数或联系管理员' if principal.method == 'key' else task.get('error') or task['status']
+        raise ApiError(500, 'generation_failed', message, task_id=task['id'])
     data = []
     for result in task.get('results', []):
-        row = request.state.principal.require_owner(db.get('gallery', result if isinstance(result, str) else result['id']))
-        path = await image_path(row)
-        # URL responses retain the same authentication as the private gallery.
+        row = principal.require_owner(db.get('gallery', result if isinstance(result, str) else result['id']))
         if body.get('response_format') == 'url':
-            data.append({'url': str(request.base_url).rstrip('/') + row['url']})
+            if principal.method == 'key':
+                data.append({'url': signed_link(api_origin(request), db.get('keys', principal.session_id), row['id'])})
+            else:
+                # The workbench session already opens the private gallery.
+                data.append({'url': str(request.base_url).rstrip('/') + row['url']})
         else:
+            path = await image_path(row)
             data.append({'b64_json': base64.b64encode(path.read_bytes()).decode()})
     return {'created': int(time.time()), 'data': data}
+
+
+@app.get('/v1/images/{image_id}/content', include_in_schema=False)
+async def signed_image(image_id: str):
+    # The middleware has checked the signature, and authorize() the owner.
+    return await download_image(image_id)
 
 
 @app.post('/v1/images/generations')
@@ -2610,6 +2735,8 @@ async def openai_generate(request: Request):
 
 @app.post('/v1/images/edits')
 async def openai_edit(request: Request):
+    files = {}
+    digests = {}
     if 'application/json' in request.headers.get('content-type', ''):
         body = await request.json()
     else:
@@ -2619,14 +2746,17 @@ async def openai_edit(request: Request):
         file = form.get('image') or form.get('image[]')
         if not file:
             return api_error('缺少 image', 'missing_image', 400)
-        body['input_image'] = (await upload_image(request, file))['path']
+        files['input_image'] = file
         mask = form.get('mask')
         if mask:
-            body['mask'] = (await upload_image(request, mask))['path']
+            files['mask'] = mask
+        for field, upload in files.items():
+            digests[field] = (await asyncio.to_thread(hashlib.file_digest, upload.file, 'sha256')).hexdigest()
+            await upload.seek(0)
         if 'n' in body:
             body['n'] = int(body['n'])
-    body['mode'] = 'inpaint' if body.get('mask') else 'img2img'
-    return await image_generation(body, request)
+    body['mode'] = 'inpaint' if body.get('mask') or 'mask' in files else 'img2img'
+    return await image_generation(body, request, files, fingerprint(['edit', body, digests]))
 
 
 @app.api_route('/comfy/{path:path}', methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
