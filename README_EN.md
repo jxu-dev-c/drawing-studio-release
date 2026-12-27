@@ -124,13 +124,13 @@
 
 | Platform | Recommended Method | Notes |
 | :--- | :--- | :--- |
-| **Android APK** | Install the [upstream release](https://github.com/TizenryA/drawing-studio-release/releases) `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + 39 workflows, zero Termux setup needed |
+| **Android APK** | Install the [upstream release](https://github.com/TizenryA/drawing-studio-release/releases) `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + bundled workflows, zero Termux setup needed |
 | **Windows 10/11** | Double-click [ops/start-windows.bat](./ops/start-windows.bat) | Auto-creates `.venv`, installs deps, merges `NO_PROXY`, manages foreground `uvicorn` & opens browser |
 | **macOS** | Double-click [ops/start-macos.command](./ops/start-macos.command) | Auto-detects Python 3.10+, sets up `.venv`, launches local UI |
 | **Linux / Docker VPS** | `docker compose up -d --build` | Runs on `127.0.0.1:8790` with `data/` and `config/private/` mounts |
 | **Android Termux** | One-liner [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | Supports `--lan` sharing & Termux:Widget shortcuts; see [ops/README-TERMUX.md](./ops/README-TERMUX.md) |
 
-> **Built-in Workflows Auto-Synced**: Starting from `v1.0.49+`, all **31 bundled public workflows + 8 code-native workflows (39 total)** are automatically synced into `data/workflows/` on server startup — no manual import script required.
+> **Built-in Workflows Auto-Synced**: Starting from `v1.0.49+`, all **32 bundled public workflows + 8 code-native workflows (40 total)** are automatically synced into `data/workflows/` on server startup — no manual import script required.
 
 ### Docker VPS Quick Launch
 
@@ -255,6 +255,8 @@ result = client.images.generate(
 )
 ```
 
+**MOSS SFT on a T4.** The standard `moss-sft` graph keeps 28 steps and negative prompts. Compatible T4 workers can fuse the SiTU activation after a numerical check. For a faster preview, choose `moss-sft-4step` and download its four-step LoRA. Distillation can change composition, hands and text. See the [T4 measurements and comparison procedure](docs/MOSS_T4.md).
+
 ### 3. Zero-Dependency CLI Tools & Async Task Queue
 
 ```bash
@@ -286,12 +288,12 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 ## Advanced Reference
 
 <details>
-<summary>📦 39 Built-in Workflows (8 Code-Native + 31 Public Bundled Graphs)</summary>
+<summary>📦 40 Built-in Workflows (8 Code-Native + 32 Public Bundled Graphs)</summary>
 
 | Category | Count | Workflow IDs | Purpose |
 | :--- | :---: | :--- | :--- |
 | **Core Built-ins** | 8 | `sdxl-txt2img`, `sdxl-img2img`, `sdxl-inpaint`, `sdxl-hires`, `esrgan`, `seedvr2`, `video-seedvr2`, `supir` | Auto-detects SDXL Checkpoints & MOSS UNETs; includes ESRGAN & SeedVR2 image/video refiner graphs |
-| **MOSS Image & Dual-Sample** | 3 | `moss-base`, `moss-sft`, `krea2-moss-dual` | MOSS Base (BF16), MOSS SFT (INT8), Krea2 Turbo + MOSS dual sampling |
+| **MOSS Image & Dual-Sample** | 4 | `moss-base`, `moss-sft`, `moss-sft-4step`, `krea2-moss-dual` | MOSS Base (BF16), MOSS SFT (INT8), optional four-step T4 distillation, Krea2 Turbo + MOSS dual sampling |
 | **MOSS Civitai Styles** | 6 | `moss-civitai-3415950`, `3426609`, `3430983`, `3433283`, `3436193`, `3441491` | Oblivion CGI, 3D Character Render, 2.5D/3D, Blender 3D V2 |
 | **Anima / Illustrious** | 6 | `anima-base`, `pack-anima-seedvr2`, `pack-illustrious-seedvr2`, `hsr-style-1852115`, `3066017`, `3069004` | Clean `anima-base` preset + SeedVR2 refinement chains |
 | **MiniMax H3 Video Suite** | 16 | `h3-fl2va-keyframes-*` (4), `h3-fl2va-continue-*` (4), `h3-studio-*-mystic-v5*` (6), `h3-full-mystic-v5-*` (2) | Route A multi-keyframe & Route B tail continuation across BF16/INT8 & 8-step Turbo/20-step HQ |

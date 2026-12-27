@@ -49,6 +49,26 @@ from .public_api import MAX_IMAGES
 
 log = logging.getLogger(__name__)
 TERMINAL = {"completed", "failed", "cancelled"}
+MOSS_T4_NODE = "DrawingStudioMossT4"
+
+
+def _can_use_moss_t4(row, gpu):
+    """Only patch the direct SFT loader → shift → sampler path on actual T4 workers."""
+    params = row.get("params") or {}
+    if params.get("workflow_id") != "moss-sft" or params.get("moss_t4_kernel") is False:
+        return False
+    if "T4" not in (gpu or "").split():
+        return False
+    graph = row["prompt"]
+    loader = graph.get("1", {})
+    shift = graph.get("2", {})
+    sampler = graph.get("9", {})
+    return (
+        "3" not in graph and loader.get("class_type") == "UNETLoader"
+        and loader["inputs"].get("unet_name") == "moss_image_sft_int8_convrot.safetensors"
+        and shift.get("class_type") == "ModelSamplingAuraFlow" and shift["inputs"].get("model") == ["1", 0]
+        and sampler.get("class_type") == "KSampler" and sampler["inputs"].get("model") == ["2", 0]
+    )
 
 
 async def _await(value):
@@ -267,6 +287,13 @@ class Tasks:
         config = self.db.get("settings", "main") or {}
         defaults = copy.deepcopy(config.get("generation_defaults", {}))
         defaults.update((selected or {}).get("defaults", {}))
+        target_workflow = p.get("workflow") or p.get("workflow_id") or defaults.get("workflow_id")
+        if target_workflow == "moss-sft-4step":
+            # A model's 28-step defaults do not apply to the distilled graph.
+            # Explicit request parameters still go through workflow validation.
+            for field in ("steps", "cfg", "sampler", "sampler_name", "scheduler", "shift",
+                          "denoise", "negative_prompt", "loras"):
+                defaults.pop(field, None)
         defaults.update(p)
         if not defaults.get("vae") and (selected or {}).get("default_vae"):
             defaults["vae"] = selected["default_vae"]
@@ -973,12 +1000,14 @@ class Tasks:
             row = await self._save(row, **start_fields)
 
             base_prompt = row["prompt"]
-            needed_classes = sorted({n["class_type"] for n in base_prompt.values()})
+            required = {n["class_type"] for n in base_prompt.values()}
+            moss_t4 = _can_use_moss_t4(row, status.get("actual_gpu"))
+            needed_classes = sorted(required | ({MOSS_T4_NODE} if moss_t4 else set()))
             info, from_cache = await self._get_object_info(instance, port, needed_classes, force=False)
-            missing = sorted(set(needed_classes) - set(info))
+            missing = sorted(required - set(info))
             if missing and from_cache:
                 info, from_cache = await self._get_object_info(instance, port, needed_classes, force=True)
-                missing = sorted(set(needed_classes) - set(info))
+                missing = sorted(required - set(info))
             if missing:
                 raise WorkflowError("ComfyUI 缺少节点: " + ", ".join(missing) + "；请安装对应扩展或导入兼容的 API 工作流", details={"missing_nodes": missing})
 
@@ -1002,6 +1031,11 @@ class Tasks:
             def _adapt_and_validate(raw_prompt, schema_info, params):
                 adapted = adapt_seedvr2(raw_prompt, schema_info)
                 adapted = adapt_save_video(adapted, schema_info, crf=(params or {}).get("video_crf", 15))
+                if moss_t4 and schema_info.get(MOSS_T4_NODE):
+                    # Sessions started before the upgrade can still use the portable graph.
+                    adapted = copy.deepcopy(adapted)
+                    adapted["3"] = {"class_type": MOSS_T4_NODE, "inputs": {"model": ["2", 0]}}
+                    adapted["9"]["inputs"]["model"] = ["3", 0]
                 errs = []
                 for node_id, node in adapted.items():
                     metadata = schema_info.get(node["class_type"])
@@ -1067,6 +1101,14 @@ class Tasks:
     async def _wait(self, row, port=8188):
         ident, prompt_id = row["id"], row["prompt_id"]
         use_combined = hasattr(self.comfy, "poll_task_state")
+        # A single MOSS image usually finishes shortly after the last step.
+        # Bound the extra checks even if a custom decoder stalls or events stop.
+        params = row.get("params") or {}
+        quick_polls = 6 if (
+            params.get("workflow_id") in {"moss-sft", "moss-sft-4step"}
+            and params.get("moss_t4_kernel") is not False
+            and params.get("batch_size", 1) == 1 and not params.get("refinement_workflow")
+        ) else 0
         poll_failures = 0
         first_failure_at = None
         while True:
@@ -1142,7 +1184,14 @@ class Tasks:
             if current.get("progress") is not None:
                 await self._save(current, progress=None)
             self.last_activity = time.time()
-            await asyncio.sleep(self.poll_interval)
+            delay = self.poll_interval
+            if quick_polls and (
+                current.get("execution_phase") in {"vae_decoding", "saving"}
+                or (current.get("total_steps") and current.get("sampling_step") == current["total_steps"])
+            ):
+                quick_polls -= 1
+                delay = min(delay, 0.15)
+            await asyncio.sleep(delay)
 
     @staticmethod
     def _output_parents(graph):

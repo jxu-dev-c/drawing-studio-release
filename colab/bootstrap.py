@@ -163,6 +163,9 @@ def bootstrap(config=None):
     _run(['git', 'fetch', '--depth', '1', 'origin', str(config.get('comfy_ref') or 'master')], COMFY)
     _run(['git', 'checkout', '--detach', 'FETCH_HEAD'], COMFY)
     _run([sys.executable, '-m', 'pip', 'install', '-r', str(COMFY / 'requirements.txt'), 'websocket-client'], COMFY)
+    # Bundled code supplied by Runtime, with no extra repositories or dependencies.
+    if config.get('studio_moss_t4'):
+        (COMFY / 'custom_nodes' / 'drawing_studio_moss_t4.py').write_text(config['studio_moss_t4'], encoding='utf-8')
     # Only repositories explicitly configured by the owner are installed/executed.
     for node in config.get('custom_nodes') or []:
         import re

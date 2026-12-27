@@ -124,13 +124,13 @@
 
 | 运行环境 | 推荐方式 | 说明 |
 | :--- | :--- | :--- |
-| **Android 手机** | 下载[上游 Release](https://github.com/TizenryA/drawing-studio-release/releases) `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + `39` 工作流，开箱免配环境 |
+| **Android 手机** | 下载[上游 Release](https://github.com/TizenryA/drawing-studio-release/releases) `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + 预置工作流，开箱免配环境 |
 | **Windows 10/11** | 双击 [ops/start-windows.bat](./ops/start-windows.bat) | 自动建 `.venv`、装依赖、合并 `NO_PROXY` 前台托管 `uvicorn` 与自动弹窗 |
 | **macOS** | 双击 [ops/start-macos.command](./ops/start-macos.command) | 自动检测 Python 3.10+、装依赖、拉起浏览器控制台 |
 | **Linux / VPS** | `docker compose up -d --build` | 单容器常驻，默认监听 `127.0.0.1:8790`，配合 Caddy/Nginx HTTPS 反代 |
 | **Android Termux** | 一行脚本 [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | 支持 `--lan` 局域网与 Termux:Widget 桌面图标，详见 [ops/README-TERMUX.md](./ops/README-TERMUX.md) |
 
-> **自动内置工作流**：自 `v1.0.49+` 起，后端启动时自动将仓库预置的 **31 个公开工作流 JSON + 8 个代码原生工作流（共 39 个）** 增量同步至 `data/workflows/`，**不再需要手动执行导入脚本**。
+> **自动内置工作流**：自 `v1.0.49+` 起，后端启动时自动将仓库预置的 **32 个公开工作流 JSON + 8 个代码原生工作流（共 40 个）** 增量同步至 `data/workflows/`，**不再需要手动执行导入脚本**。
 
 ### Docker VPS 启动示例
 
@@ -256,6 +256,8 @@ result = client.images.generate(
 )
 ```
 
+**T4 上的 MOSS SFT**　标准 `moss-sft` 保留 28 步和负向词，在兼容的 T4 上通过数值校验后合并 SiTU 计算。需要快速预览时，可在绘图页选 `moss-sft-4step` 并下载配套 LoRA。蒸馏会改变构图、文字和手部细节，详见 [T4 实测和复测方法](docs/MOSS_T4.md)。
+
 ### 3. 异步任务提交 & 纯标准库 CLI 工具
 
 ```bash
@@ -287,12 +289,12 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 ## 进阶参考与技术细节
 
 <details>
-<summary>📦 预置 39 个工作流清单（8 个代码原生 + 31 个开源工作流）</summary>
+<summary>📦 预置 40 个工作流清单（8 个代码原生 + 32 个开源工作流）</summary>
 
 | 类别 | 数量 | 工作流 ID | 说明 |
 | :--- | :---: | :--- | :--- |
 | **代码内置基础工作流** | 8 | `sdxl-txt2img` / `sdxl-img2img` / `sdxl-inpaint` / `sdxl-hires` / `esrgan` / `seedvr2` / `video-seedvr2` / `supir` | 自动识别 SDXL Checkpoint 与 MOSS UNET；支持 ESRGAN 与 SeedVR2 单图/视频精修 |
-| **MOSS Image & 双采** | 3 | `moss-base` / `moss-sft` / `krea2-moss-dual` | MOSS Base (BF16)、MOSS SFT (INT8)、Krea2 Turbo + MOSS 双采 |
+| **MOSS Image & 双采** | 4 | `moss-base` / `moss-sft` / `moss-sft-4step` / `krea2-moss-dual` | MOSS Base (BF16)、MOSS SFT (INT8)、T4 四步蒸馏、Krea2 Turbo + MOSS 双采 |
 | **MOSS Civitai 风格** | 6 | `moss-civitai-3415950` / `3426609` / `3430983` / `3433283` / `3436193` / `3441491` | Oblivion CGI、3D Character Render、2.5D/3D、Blender 3D V2 等公开风格 |
 | **Anima / Illustrious** | 6 | `anima-base` / `pack-anima-seedvr2` / `pack-illustrious-seedvr2` / `hsr-style-1852115` / `3066017` / `3069004` | 纯净 `anima-base` 基础 preset 与串联 SeedVR2 精修画风 |
 | **MiniMax H3 视频全套** | 16 | `h3-fl2va-keyframes-*` (4) / `h3-fl2va-continue-*` (4) / `h3-studio-*-mystic-v5*` (6) / `h3-full-mystic-v5-*` (2) | 路线 A 关键帧、路线 B 尾段续写、Ref2V；提供 BF16/INT8 与 8 步 Turbo/20 步高画质 |

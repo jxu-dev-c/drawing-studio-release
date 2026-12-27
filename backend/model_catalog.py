@@ -80,6 +80,9 @@ def _entry(
 
 
 def _build_catalog_models() -> list[dict]:
+    # Keep the SFT checkpoint, text encoder and VAE together at the revision
+    # used for the T4 reference renders. Existing Drive files are left alone.
+    moss_revision = '2929efe3cdd506c0a430bcfca70a9a8d805cc095'
     items = [
         # --- Image: MOSS ---
         _entry(
@@ -91,10 +94,26 @@ def _build_catalog_models() -> list[dict]:
             'MOSS',
             repo_id='Comfy-Org/MOSS-Image',
             repo_path='diffusion_models/moss_image_sft_int8_convrot.safetensors',
+            revision=moss_revision,
+            sha256='b4d1475bc7eeffd7b809e82ea13a1fba1fb85c4e18365af3813722faa5c0fe4f',
             approx_gb=5.04,
             recommended=True,
-            notes='MOSS 默认主力底模（L4 24GB 友好，需搭配 qwen3.5_9b_int8_convrot 与 flux2-vae）',
-            tags=['moss', 'sft', 'l4'],
+            notes='MOSS SFT 底模，搭配 Qwen3.5-9B INT8 与 FLUX.2 VAE。T4 16 GB 建议单张生成。',
+            tags=['moss', 'sft', 't4', 'l4'],
+        ),
+        _entry(
+            'moss-sft-4step-lora',
+            'MOSS SFT · 四步蒸馏 LoRA (60K)',
+            'moss_sft_4step_rank_64_lora_comfyui.safetensors',
+            'loras',
+            'image',
+            'MOSS LoRA',
+            repo_id='lvladikov/MOSS-SFT-Distill-4step-LoRA',
+            revision='a4d7d0e0fdb301ff373ef5db0dc3a51294d6a18c',
+            sha256='173c30d319b18d7dfda78e53883a8953d747696a5ad17dae06d389891c0c5628',
+            approx_gb=0.55,
+            notes='用于 moss-sft-4step。配套 Euler、手动噪声序列和 CFG 1，不使用负向提示词。',
+            tags=['moss', 'sft', 'distill', 'lora'],
         ),
         _entry(
             'moss-image-base-bf16',
@@ -118,6 +137,8 @@ def _build_catalog_models() -> list[dict]:
             'MOSS',
             repo_id='Comfy-Org/MOSS-Image',
             repo_path='text_encoders/qwen3.5_9b_int8_convrot.safetensors',
+            revision=moss_revision,
+            sha256='32e3787472f708fa5f83624acbf5ef23f7fc89c439e05065ea57cfe5a97f025a',
             approx_gb=9.08,
             recommended=True,
             notes='MOSS Image 必需文本编码器',
@@ -132,6 +153,8 @@ def _build_catalog_models() -> list[dict]:
             'MOSS',
             repo_id='Comfy-Org/MOSS-Image',
             repo_path='vae/flux2-vae.safetensors',
+            revision=moss_revision,
+            sha256='868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3',
             approx_gb=0.31,
             recommended=True,
             notes='MOSS Image 必需 VAE',
@@ -691,10 +714,17 @@ _MANUAL_SUBSTITUTE_HINTS = {
 MODEL_PACKS = [
     {
         'id': 'moss-sft',
-        'name': 'MOSS SFT 入门套装 (L4 推荐)',
+        'name': 'MOSS SFT 标准套装',
         'category': 'image',
-        'description': '包含 MOSS SFT INT8 底模 + Qwen3.5-9B 编码器 + FLUX.2 VAE，适合 24GB L4 快速出图。',
+        'description': 'MOSS SFT INT8、Qwen3.5-9B 编码器和 FLUX.2 VAE，支持负向词与自定义采样。',
         'model_ids': ['moss-image-sft-int8', 'qwen3.5-9b-int8-convrot', 'flux2-vae'],
+    },
+    {
+        'id': 'moss-sft-4step',
+        'name': 'MOSS SFT 四步蒸馏套装',
+        'category': 'image',
+        'description': '复用标准套装的三个模型，额外加载四步蒸馏 LoRA。仅使用正向提示词。',
+        'model_ids': ['moss-image-sft-int8', 'qwen3.5-9b-int8-convrot', 'flux2-vae', 'moss-sft-4step-lora'],
     },
     {
         'id': 'moss-base',

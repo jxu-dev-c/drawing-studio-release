@@ -44,6 +44,7 @@ import {
   RESOLUTION_TIERS,
   ASPECT_RATIOS,
   MOSS_VARIANT_PRESETS,
+  detachMossFourStep,
   resolveImageSize,
   detectImageTierAndRatio,
   inferTierAndRatio,
@@ -75,7 +76,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState('');
-  const [tab, setTab] = useState('prompt');
+  const [promptTab, setTab] = useState('prompt');
   const [history, setHistory] = useState(() => {
     if (!keepDrafts) return [];
     try { return JSON.parse(localStorage.getItem('studio-prompts')) || []; } catch { return []; }
@@ -129,9 +130,10 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
   const closeLayoutModal = useCallback(() => setLayoutModalOpen(false), []);
 
   const uploadLock = useRef(false);
+  const beforeFourStep = useRef(null);
   const workflowEpoch = useRef(0);
   useEffect(() => {
-    const invalidate = () => { workflowEpoch.current++; };
+    const invalidate = () => { workflowEpoch.current++; beforeFourStep.current = null; };
     window.addEventListener('studio:params-replaced', invalidate);
     return () => {
       invalidate();
@@ -141,7 +143,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
 
   const set = (k, v) =>
     setParams(old => ({
-      ...old,
+      ...(k === 'mode' ? detachMossFourStep(old) : old),
       [k]: v,
       ...(k === 'mode'
         ? { workflow: '', workflow_id: '', ref_images: undefined, keyframes: undefined, keyframe_frames: undefined, source_video: '', source_video_id: '' }
@@ -151,6 +153,8 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
     }));
 
   const selectedWorkflow = workflows.find(w => w.id === (p.workflow || p.workflow_id));
+  const isMoss4Step = selectedWorkflow?.id === 'moss-sft-4step';
+  const tab = isMoss4Step ? 'prompt' : promptTab;
   const hasCustomWorkflow = !!selectedWorkflow?.workflow;
   const videoMode = h3Mode(selectedWorkflow);
   const isH3Video = !!videoMode;
@@ -191,11 +195,13 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
   }, [videoMode, isVideoRefine]);
 
   const loadWorkflowById = async id => {
-    workflowEpoch.current++;
+    const epoch = ++workflowEpoch.current;
     setCustomSize(false);
     if (!id) {
+      beforeFourStep.current = null;
       setParams(o => {
-        const next = { ...defaultParams, ...o, project: o.project || '', workflow: '', workflow_id: '', mode: o.mode === 'custom' ? 'txt2img' : o.mode };
+        const next = { ...defaultParams, ...detachMossFourStep(o), project: o.project || '', workflow: '', workflow_id: '' };
+        if (next.mode === 'custom') next.mode = 'txt2img';
         for (const key of ['duration_seconds', 'length', 'fps', 'actual_duration_seconds', 'ref_images', 'keyframes', 'keyframe_frames', 'source_video', 'source_video_id', 'continue_frames', 'frame_interp', 'output_fps']) {
           delete next[key];
         }
@@ -215,9 +221,10 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
     }
     try {
       const w = await api(`/api/workflows/${enc(id)}`);
+      if (epoch !== workflowEpoch.current) return;
       const wp = workflowParams(w, models);
       wp.project = p.project || '';
-      if (w.id.includes('moss') || JSON.stringify(w).includes('moss_image')) {
+      if (w.id !== 'moss-sft-4step' && (w.id.includes('moss') || JSON.stringify(w).includes('moss_image'))) {
         if (!w.mapping?.sampler && (!wp.sampler || wp.sampler === defaultParams.sampler)) {
           wp.sampler = w.id.includes('sft') ? 'er_sde' : 'euler';
         }
@@ -231,20 +238,22 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
       } else if (w.id === 'seedvr2' || w.mode === 'seedvr2') {
         Object.assign(wp, buildSeedVR2SubmitFields(defaultSeedVR2Config('image', runtime), 'image'));
       }
+      beforeFourStep.current = null;
       setParams(wp);
       setError('');
       setNotice(`已切换至：${w.name}`);
     } catch (e) {
-      setError(e.message);
+      if (epoch === workflowEpoch.current) setError(e.message);
     }
   };
 
   const switchMossVariant = async targetId => {
     if (!targetId || targetId === selectedWorkflow?.id) return;
-    workflowEpoch.current++;
+    const epoch = ++workflowEpoch.current;
     setCustomSize(false);
     try {
       const w = await api(`/api/workflows/${enc(targetId)}`);
+      if (epoch !== workflowEpoch.current) return;
       const wp = workflowParams(w, models);
       const baseLoras = wp.loras || [];
       const extraLoras = (p.loras || []).filter(
@@ -254,29 +263,40 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
       const oldBakedNeg = String(selectedWorkflow?.workflow?.['7']?.inputs?.text || '').trim();
       const curPrompt = String(p.prompt || '').trim();
       const curNeg = String(p.negative_prompt || '').trim();
+      const toFourStep = targetId === 'moss-sft-4step';
+      if (toFourStep) {
+        const { negative_prompt, loras, steps, cfg, sampler, scheduler, shift } = p;
+        beforeFourStep.current = {
+          id: selectedWorkflow.id, negative_prompt, loras, sampling: { steps, cfg, sampler, scheduler, shift },
+        };
+      }
+      const previous = isMoss4Step ? beforeFourStep.current : null;
       setParams({
         ...wp,
         project: p.project || '',
-        loras: [...baseLoras, ...extraLoras],
+        loras: toFourStep ? [] : previous?.loras ?? [...baseLoras, ...extraLoras],
         prompt: curPrompt && curPrompt !== oldBakedPrompt ? p.prompt : wp.prompt,
-        negative_prompt: curNeg && curNeg !== oldBakedNeg ? p.negative_prompt : wp.negative_prompt,
+        negative_prompt: previous?.negative_prompt ?? (!toFourStep && curNeg && curNeg !== oldBakedNeg ? p.negative_prompt : wp.negative_prompt),
+        ...(previous?.id === targetId ? previous.sampling : {}),
         n: p.n || wp.n || 1,
         batch_size: p.n || wp.batch_size || 1,
         upscale: p.upscale || wp.upscale,
-        seed: -1,
+        seed: toFourStep || isMoss4Step ? p.seed : -1,
+        ...(toFourStep || isMoss4Step ? { width: p.width, height: p.height } : {}),
       });
       setError('');
       const preset = MOSS_VARIANT_PRESETS[targetId === 'moss-sft' ? 'sft' : 'base'];
-      setNotice(`已切换至 ${preset.label}（${preset.summary}）`);
+      setNotice(toFourStep ? '四步蒸馏只使用正向词，文字、构图和细节可能变化。' : `已切换至 ${preset.label}（${preset.summary}）`);
     } catch (e) {
-      setError(e.message);
+      if (epoch === workflowEpoch.current) setError(e.message);
     }
   };
 
   const switchScene = nextScene => {
     if (nextScene === scene) return;
     if (nextScene === 'image') {
-      const fallback = workflows.find(w => w.id.includes('moss'))?.id || '';
+      const fallback = workflows.find(w => w.id === 'moss-sft')?.id ||
+        workflows.find(w => w.id.includes('moss') && w.id !== 'moss-sft-4step')?.id || '';
       loadWorkflowById(fallback);
       if (!fallback) set('mode', 'txt2img');
     } else if (nextScene === 'video') {
@@ -532,8 +552,8 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
   const isBf16Selected = h3Precision === 'bf16';
   const mossVariant = detectMossVariant(selectedWorkflow, p, models);
   const isMossBaseModel = !selectedWorkflow && mossVariant !== null;
-  const hasAuraFlowShift = workflowHasShift(selectedWorkflow) || isMossBaseModel || (p.shift !== undefined && p.shift !== '');
-  const mossWarnings = !isH3Video && !isVideoRefine ? getMossParamWarnings(mossVariant, p) : [];
+  const hasAuraFlowShift = !isMoss4Step && (workflowHasShift(selectedWorkflow) || isMossBaseModel || (p.shift !== undefined && p.shift !== ''));
+  const mossWarnings = !isH3Video && !isVideoRefine && !isMoss4Step ? getMossParamWarnings(mossVariant, p) : [];
   const isLayoutPrompt = !isH3Video && !isVideoRefine && isMossLayoutPrompt(p.prompt);
   const parsedLayout = isLayoutPrompt ? parseMossLayoutPrompt(p.prompt, p.width, p.height) : null;
   const mossLoraSum = activeLoras.reduce((sum, l) => sum + (Number.isFinite(Number(l.strength)) ? Math.abs(Number(l.strength)) : 0), 0);
@@ -541,7 +561,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
   const hasMossSftWorkflow = workflows.some(w => w.id === 'moss-sft');
   const isMossVariantPair =
     scene === 'image' &&
-    ['moss-base', 'moss-sft'].includes(selectedWorkflow?.id) &&
+    ['moss-base', 'moss-sft', 'moss-sft-4step'].includes(selectedWorkflow?.id) &&
     hasMossBaseWorkflow &&
     hasMossSftWorkflow;
   const hasMappedDenoise = !!selectedWorkflow?.mapping?.denoise;
@@ -691,7 +711,17 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                 >
                   MOSS SFT · 稳结构/分镜（Shift 3.5 / 28步）
                 </button>
+                {workflows.some(w => w.id === 'moss-sft-4step') && (
+                  <button type="button" className={isMoss4Step ? 'selected' : ''} onClick={() => switchMossVariant('moss-sft-4step')}>
+                    MOSS SFT · T4 四步蒸馏（仅正向词）
+                  </button>
+                )}
               </div>
+            )}
+            {isMoss4Step && (
+              <p className="muted small" role="status">
+                T4 推荐单张生成。固定 4 步、FP16 计算、Euler、CFG 1 和手动噪声序列。构图、文字和细节可能变化。需要负向词、自选 LoRA 或原版画质时请切回 28 步。
+              </p>
             )}
 
             {/* Quick H3 route, precision & tier toggles when in Video scene */}
@@ -855,7 +885,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                   <span className="truncate" title={currentModel?.name || p.model}>
                     {frozenGraph ? '工作流绑定模型' : cleanModelName(currentModel?.name || p.model) || '选择基础模型'}
                   </span>
-                  <span className="lora-count">LoRA × {activeLoras.length}</span>
+                  <span className="lora-count">{isMoss4Step ? '固定蒸馏 LoRA' : `LoRA × ${activeLoras.length}`}</span>
                 </span>
               }
               memory="draw-model"
@@ -933,10 +963,10 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                 </button>
               )}
 
-              <Button disabled={frozenLora} onClick={() => setLoraOpen(true)}>
+              {!isMoss4Step && <Button disabled={frozenLora} onClick={() => setLoraOpen(true)}>
                 <Plus size={15} />
                 {frozenLora ? '当前工作流不含 LoRA 节点' : '选择 / 管理 LoRA'}
-              </Button>
+              </Button>}
               {activeLoras.length > 0 ? (
                 <div className="stack" style={{ gap: '6px' }}>
                   <div className="selected-loras">
@@ -1139,14 +1169,14 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                       坐标排版
                     </Button>
                   )}
-                  <IconButton icon={FileText} label="识别文本正负提示词" onClick={() => setParserOpen(true)} />
+                  {!isMoss4Step && <IconButton icon={FileText} label="识别文本正负提示词" onClick={() => setParserOpen(true)} />}
                   <IconButton icon={Clock} label="提示词历史" onClick={() => setShowHistory(!showHistory)} />
                 </div>
               }
             >
               <div className="tabs">
                 <button type="button" className={tab === 'prompt' ? 'active' : ''} onClick={() => setTab('prompt')}>正向提示词</button>
-                {!isH3Video && (
+                {!isH3Video && !isMoss4Step && (
                   <button type="button" className={tab === 'negative_prompt' ? 'active' : ''} onClick={() => setTab('negative_prompt')}>负向提示词</button>
                 )}
               </div>
@@ -1232,7 +1262,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                     </Button>
                   </div>
                 )}
-              {!isH3Video && tab === 'prompt' && containsMixedPrompt(p.prompt) && (
+              {!isH3Video && !isMoss4Step && tab === 'prompt' && containsMixedPrompt(p.prompt) && (
                 <div className="row between small" style={{ marginTop: '6px', padding: '6px 10px', background: 'var(--subtle)', borderRadius: '6px' }}>
                   <span className="muted">检测到文本含正负提示词标记</span>
                   <button
@@ -1298,7 +1328,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
             <Section
               title={isH3Video ? '视频参数' : '画面与生成参数'}
               action={
-                !isH3Video && mossVariant ? (
+                !isH3Video && mossVariant && !isMoss4Step ? (
                   <Button
                     className="mini-btn"
                     onClick={() => {
@@ -1440,8 +1470,8 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                   <NumberField label="宽度" value={p.width} min={isH3Video ? 32 : undefined} max={isH3Video ? 16384 : undefined} step={isH3Video ? 32 : undefined} onChange={v => set('width', v)} />
                 </span>
                 <NumberField label="高度" value={p.height} min={isH3Video ? 32 : undefined} max={isH3Video ? 16384 : undefined} step={isH3Video ? 32 : undefined} onChange={v => set('height', v)} />
-                <NumberField label="采样步数 Steps" value={p.steps} onChange={v => set('steps', v)} />
-                {!isH3Video && <NumberField label="引导系数 CFG" value={p.cfg} onChange={v => set('cfg', v)} />}
+                {!isMoss4Step && <NumberField label="采样步数 Steps" value={p.steps} onChange={v => set('steps', v)} />}
+                {!isH3Video && !isMoss4Step && <NumberField label="引导系数 CFG" value={p.cfg} onChange={v => set('cfg', v)} />}
                 {!isH3Video && hasAuraFlowShift && (
                   <NumberField
                     label={mossVariant === 'base' ? '流调度 Shift（Base 建议 4.5~5.5）' : mossVariant === 'sft' ? '流调度 Shift（SFT 建议 3.2~3.8）' : '流调度 Shift'}
@@ -1462,16 +1492,16 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                     <IconButton icon={Shuffle} label="随机种子" onClick={() => set('seed', -1)} />
                   </div>
                 </Field>
-                <Field label="采样器 Sampler">
+                {!isMoss4Step && <Field label="采样器 Sampler">
                   <select aria-label="采样器 Sampler" value={p.sampler || 'euler'} onChange={e => set('sampler', e.target.value)}>
                     {samplerChoices.map(v => <option key={v} value={v}>{v}</option>)}
                   </select>
-                </Field>
-                <Field label="调度器 Scheduler">
+                </Field>}
+                {!isMoss4Step && <Field label="调度器 Scheduler">
                   <select aria-label="调度器 Scheduler" value={p.scheduler || 'normal'} onChange={e => set('scheduler', e.target.value)}>
                     {schedulerChoices.map(v => <option key={v} value={v}>{v}</option>)}
                   </select>
-                </Field>
+                </Field>}
               </div>
               {mossWarnings.length > 0 && MOSS_VARIANT_PRESETS[mossVariant] && (
                 <div className="res-vram-warn" role="status" style={{ marginTop: '10px' }}>

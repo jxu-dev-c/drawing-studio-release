@@ -13,6 +13,7 @@ import {
   inferTierAndRatio,
   highResVramLevel,
   workflowHasShift,
+  detachMossFourStep,
   clampBatchCount,
   sanitizeParamValue,
   resolveBatchItemParams,
@@ -22,6 +23,18 @@ import {
   buildBatchSubmissions,
 } from './promptBatchParams.js';
 import { parseMultiPrompts } from './promptParser.js';
+
+test('leaving a manual MOSS schedule restores the standard sampler without resizing', () => {
+  const p = { workflow_id: 'moss-sft-4step', scheduler: 'manual', steps: 4, seed: 7, width: 960, height: 1152 };
+  const next = detachMossFourStep(p);
+  assert.equal(next.scheduler, 'simple');
+  assert.equal(next.sampler, 'er_sde');
+  assert.equal(next.steps, 28);
+  assert.equal(next.shift, 3.5);
+  assert.equal(next.workflow_id, '');
+  assert.deepEqual([next.width, next.height, next.seed], [960, 1152, 7]);
+  assert.equal(detachMossFourStep(next), next);
+});
 
 const baseParams = {
   width: 1024,

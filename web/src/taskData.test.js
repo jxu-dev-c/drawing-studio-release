@@ -128,3 +128,22 @@ test('classifyWorkflow categorizes H3, MOSS, SDXL, and refine cleanly', () => {
   const sv2 = classifyWorkflow({ id: 'video-seedvr2', mode: 'video_seedvr2', builtin: true });
   assert.equal(sv2.category, 'refine');
 });
+
+test('four-step MOSS exposes its fixed sampling and only sends supported overrides', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { workflowParams, workflowSupportsLora, inspectWorkflowModels } = await import('./taskData.js');
+  const w = JSON.parse(await readFile(new URL('../../workflows/moss-sft-4step.json', import.meta.url), 'utf8'));
+  const params = workflowParams(w, []);
+  assert.equal(params.sampler, 'euler');
+  assert.equal(params.scheduler, 'manual');
+  assert.equal(params.cfg, 1);
+  assert.equal(params.steps, 4);
+  assert.equal(params.denoise, 1);
+  assert.equal(params.negative_prompt, '');
+  assert.equal(params.shift, undefined);
+  assert.deepEqual(params.loras, []);
+  assert.equal(workflowSupportsLora(w), false);
+  assert.match(workflowQuickSpec(w), /4步.*仅正向/);
+  assert.equal(inspectWorkflowModels(w, []).total, 4);
+  assert.equal(classifyWorkflow(w).mossVariant, 'sft');
+});

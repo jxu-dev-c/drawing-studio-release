@@ -270,6 +270,19 @@ export function applyMossPresetToParams(currentParams = {}, variant) {
   };
 }
 
+// ManualSigmas is a graph node, not a scheduler available to a normal KSampler.
+export function detachMossFourStep(params) {
+  if ((params.workflow || params.workflow_id) !== 'moss-sft-4step') return params;
+  return {
+    ...applyMossPresetToParams(params, 'sft'),
+    width: params.width,
+    height: params.height,
+    workflow: '',
+    workflow_id: '',
+    mode: 'txt2img',
+  };
+}
+
 const hasOwn = (obj, key) => !!obj && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
 
 export function clampBatchCount(value, fallback = 1) {

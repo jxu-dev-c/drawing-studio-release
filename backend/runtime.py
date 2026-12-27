@@ -896,6 +896,9 @@ class Runtime:
                 config = {'cpu': target_gpu == 'CPU', 'comfy_ref': self.settings().get('comfy_ref', 'master'),
                           'custom_nodes': self.settings().get('custom_nodes', []),
                           'comfy_workers': int(self.settings().get('comfy_workers', 1))}
+                moss_node = ROOT / 'colab' / 'moss_t4.py'
+                if target_gpu == 'T4' and moss_node.is_file():
+                    config['studio_moss_t4'] = moss_node.read_text(encoding='utf-8')
                 result = await self.execute(code + '\nbootstrap(' + repr(config) + ')', timeout=1800)
                 if result.get('executionError'):
                     raise AdapterError('ComfyUI初始化失败，请检查启动日志')
