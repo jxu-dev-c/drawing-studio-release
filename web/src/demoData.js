@@ -1,4 +1,5 @@
 import demoWorkflows from './demoWorkflows.json' with { type: 'json' };
+import mossFourStep from '../../workflows/moss-sft-4step.json' with { type: 'json' };
 
 const PALETTES = {
   twilight: { bg1: '#14182b', bg2: '#2d2159', accent: '#f59e0b', sub: '#38bdf8', ink: '#f8fafc' },
@@ -146,7 +147,7 @@ function makeGalleryItem({
 export function createInitialDemoState(baseUrl = '/') {
   const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
 
-  const workflows = structuredClone(demoWorkflows);
+  const workflows = structuredClone([...demoWorkflows.filter(w => w.id !== mossFourStep.id), mossFourStep]);
 
   const models = [
     {
@@ -162,6 +163,18 @@ export function createInitialDemoState(baseUrl = '/') {
       tags: ['MOSS', 'SFT', 'INT8'],
       description: 'OpenMOSS 轻量量化生图底模，搭配 er_sde / shift 3.5 出图速度与构图兼顾。',
       defaults: { sampler: 'er_sde', scheduler: 'simple', cfg: 3.5, shift: 3.5, steps: 28 },
+    },
+    {
+      id: 'moss-sft-4step-lora',
+      name: 'MOSS SFT · 四步蒸馏 LoRA',
+      filename: mossFourStep.workflow['12'].inputs.lora_name,
+      kind: 'loras',
+      family: 'MOSS LoRA',
+      size: 594633680,
+      status: 'ready',
+      installed_in_comfy: true,
+      tags: ['MOSS', 'SFT', 'LoRA'],
+      description: '仅用于 T4 四步蒸馏工作流的固定采样序列。',
     },
     {
       id: 'moss-image-base-bf16',

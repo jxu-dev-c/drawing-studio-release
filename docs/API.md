@@ -31,6 +31,10 @@ curl -sS "$DRAWING_API/api/tasks/TASK_ID" -H "Authorization: Bearer $DRAWING_API
 curl -sSo result.png "DOWNLOAD_URL"
 ```
 
+标准 `moss-sft` 保留 28 步和负向提示词。兼容的 T4 会自动尝试加速，传入 `"moss_t4_kernel": false` 可恢复原始计算和轮询间隔。
+
+若可以接受构图、文字或手部细节变化，将上例的 `workflow_id` 改为 `moss-sft-4step`。它需要额外的蒸馏 LoRA，只用正向提示词。请省略负向词、LoRA、Shift 和采样设置。详见 [T4 速度与画质对照](MOSS_T4.md)。
+
 - `download_url` 一小时内有效。过期后重新查询任务即可获得新链接。拿到链接的人都能下载，请勿公开。
 - `Idempotency-Key` 是自定义的唯一名称。网络中断后用相同名称和内容重试，会返回原任务，24 小时内不会重复生成。想再生成一次时换一个名称。
 - `GET /api/workflows` 列出工作流，`GET /api/models` 列出模型，`GET /api/availability` 查看 GPU 是否就绪。

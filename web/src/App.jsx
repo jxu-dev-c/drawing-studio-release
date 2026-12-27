@@ -439,6 +439,11 @@ export default function App({ session, onLogout }) {
   };
 
   const useModel = m => {
+    if ((params.workflow || params.workflow_id) === 'moss-sft-4step' && !['upscale', 'upscale_models'].includes(m.kind)) {
+      navigate('draw');
+      setNotice('四步蒸馏使用固定模型。如需自选模型或 LoRA，请先切换到常规工作流。');
+      return;
+    }
     setParams(p =>
       m.kind === 'lora' || m.kind === 'loras'
         ? { ...p, loras: [...p.loras.filter(l => l.id !== m.id), { id: m.id, name: m.name, strength: m.recommended_weight ?? 0.8 }] }

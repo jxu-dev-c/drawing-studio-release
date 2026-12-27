@@ -1,0 +1,86 @@
+{
+  "id": "moss-sft-4step",
+  "name": "MOSS Image SFT · T4 四步蒸馏 (INT8 / FP16)",
+  "mode": "api",
+  "version": 1,
+  "builtin": false,
+  "import_notes": "面向 T4 的 MOSS SFT 四步蒸馏。仅在本图内以 FP16 计算扩散模型。固定 Euler、CFG 1 和训练时的噪声序列，只编码正向提示词。构图、文字和手部细节可能变化。需要负向词或自定义采样时请用 moss-sft。",
+  "mapping": {
+    "prompt": "6.text",
+    "seed": "16.noise_seed",
+    "width": "8.width",
+    "height": "8.height",
+    "batch_size": "8.batch_size"
+  },
+  "workflow": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {"unet_name": "moss_image_sft_int8_convrot.safetensors", "weight_dtype": "default"}
+    },
+    "4": {
+      "class_type": "CLIPLoader",
+      "inputs": {"clip_name": "qwen3.5_9b_int8_convrot.safetensors", "type": "moss_image", "device": "default"}
+    },
+    "5": {
+      "class_type": "VAELoader",
+      "inputs": {"vae_name": "flux2-vae.safetensors"}
+    },
+    "6": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "1girl, ink wash and painterly anime illustration, dynamic pose, clean hands, cinematic lighting, masterpiece",
+        "clip": ["4", 0]
+      }
+    },
+    "8": {
+      "class_type": "EmptyFlux2LatentImage",
+      "inputs": {"width": 832, "height": 1248, "batch_size": 1}
+    },
+    "9": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": ["16", 0],
+        "guider": ["15", 0],
+        "sampler": ["13", 0],
+        "sigmas": ["14", 0],
+        "latent_image": ["8", 0]
+      }
+    },
+    "10": {
+      "class_type": "VAEDecode",
+      "inputs": {"samples": ["9", 0], "vae": ["5", 0]}
+    },
+    "11": {
+      "class_type": "SaveImage",
+      "inputs": {"filename_prefix": "MOSS_SFT_4step", "images": ["10", 0]}
+    },
+    "12": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": ["1", 0],
+        "lora_name": "moss_sft_4step_rank_64_lora_comfyui.safetensors",
+        "strength_model": 1.0
+      }
+    },
+    "13": {
+      "class_type": "KSamplerSelect",
+      "inputs": {"sampler_name": "euler"}
+    },
+    "14": {
+      "class_type": "ManualSigmas",
+      "inputs": {"sigmas": "1.0, 0.91, 0.717, 0.024, 0.0"}
+    },
+    "15": {
+      "class_type": "BasicGuider",
+      "inputs": {"model": ["17", 0], "conditioning": ["6", 0]}
+    },
+    "16": {
+      "class_type": "RandomNoise",
+      "inputs": {"noise_seed": 999}
+    },
+    "17": {
+      "class_type": "ModelComputeDtype",
+      "inputs": {"model": ["12", 0], "dtype": "fp16"}
+    }
+  }
+}

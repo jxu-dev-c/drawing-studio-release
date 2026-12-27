@@ -109,7 +109,7 @@ export function workflowParams(w, models) {
     if (node.class_type === 'ModelSamplingAuraFlow' && out.shift === undefined && typeof i.shift === 'number') {
       out.shift = i.shift;
     }
-    if (['LoraLoader', 'LoraLoaderModelOnly'].includes(node.class_type)) {
+    if (w.id !== 'moss-sft-4step' && ['LoraLoader', 'LoraLoaderModelOnly'].includes(node.class_type)) {
       out.loras.push({
         node_id: nodeId,
         id: resolve(i.lora_name),
@@ -121,6 +121,9 @@ export function workflowParams(w, models) {
     }
   }
 
+  if (w.id === 'moss-sft-4step') {
+    Object.assign(out, { steps: 4, cfg: 1, sampler: 'euler', scheduler: 'manual', denoise: 1, negative_prompt: '' });
+  }
   const mode = h3Mode(w);
   if (mode) {
     const i = Object.values(graph).find(n => H3_VIDEO_NODES.includes(n.class_type)).inputs;
@@ -478,6 +481,7 @@ export function classifyWorkflow(w) {
 
 export function workflowQuickSpec(w) {
   if (!w?.workflow) return '';
+  if (w.id === 'moss-sft-4step') return '4步 · FP16 · CFG 1 · Euler · 仅正向词';
   const meta = classifyWorkflow(w);
   if (!['moss', 'custom'].includes(meta.category)) return '';
   const nodes = Object.values(w.workflow);
@@ -495,6 +499,7 @@ export function workflowQuickSpec(w) {
 }
 
 export function workflowSupportsLora(w) {
+  if (w?.id === 'moss-sft-4step') return false;
   if (!w?.workflow) return true;
   return Object.values(w.workflow).some(n =>
     ['LoraLoader', 'LoraLoaderModelOnly', 'ModelSamplingAuraFlow', 'ModelSamplingSD3', 'UNETLoader', 'CheckpointLoaderSimple'].includes(

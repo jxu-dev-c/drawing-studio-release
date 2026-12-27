@@ -14,6 +14,43 @@ from .workflows import WorkflowStore
 
 
 class TasksPerfAndSseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_moss_completion_checks_only_speed_up_the_end_of_single_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / 'studio.sqlite3')
+
+            class Comfy:
+                async def poll_task_state(self, ident, prompt_id, port):
+                    n = self.tick
+                    self.tick += 1
+                    if n == 9:
+                        return {'history': {prompt_id: {'status': {'completed': True}}}}
+                    data = {'prompt_id': prompt_id, 'node': '9', 'value': min(28, 27 + n), 'max': 28}
+                    events = [{'type': 'progress', 'data': data}] if n < 2 else []
+                    if n == 2:
+                        events = [{'type': 'executing', 'data': {'prompt_id': prompt_id, 'node': '10'}}]
+                    return {'events': events, 'queue': {'queue_running': [[0, prompt_id]]}}
+
+            for params, fast in [
+                ({'workflow_id': 'moss-sft'}, True),
+                ({'workflow_id': 'moss-sft-4step'}, True),
+                ({'workflow_id': 'moss-sft', 'moss_t4_kernel': False}, False),
+                ({'workflow_id': 'moss-sft', 'batch_size': 2}, False),
+                ({'workflow_id': 'moss-sft', 'refinement_workflow': {'id': 'seedvr2'}}, False),
+                ({'workflow_id': 'moss-base'}, False),
+            ]:
+                with self.subTest(params=params):
+                    comfy = Comfy()
+                    comfy.tick = 0
+                    runner = Tasks(db, None, comfy, None, None, lambda *a: None)
+                    row = db.save('tasks', {
+                        'status': 'running', 'stage': 'generating', 'prompt_id': 'p', 'params': params,
+                        'prompt': {'9': {'class_type': 'KSampler'}, '10': {'class_type': 'VAEDecode'}},
+                    })
+                    with patch('backend.tasks.asyncio.sleep') as delay:
+                        self.assertTrue((await runner._wait(row))['status']['completed'])
+                    expected = [1.25] + [0.15] * 6 + [1.25] * 2 if fast else [1.25] * 9
+                    self.assertEqual([c.args[0] for c in delay.await_args_list], expected)
+
     async def test_tasks_index_backfill_pagination_filters_and_active_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -19,6 +19,8 @@ DRAWING_API_KEY   # 以 ds- 开头，放在 Authorization: Bearer 请求头中
 
 ## 推荐流程
 
+需要原版画质、负向词或自定义采样时用 `moss-sft`。用户接受蒸馏输出差异、只需要快速预览时，可指定 `moss-sft-4step` 并省略负向词、LoRA、Shift 和采样参数。四步工作流也使用 MOSS SFT，固定 Euler 和 CFG 1。详见 [T4 实测](MOSS_T4.md)。
+
 ```python
 import os, time, requests
 

@@ -1218,6 +1218,19 @@ class WorkflowStore:
                 if not math.isfinite(shift_val) or shift_val < 0.0 or shift_val > 100.0:
                     raise WorkflowError("Shift 须在 0 到 100 之间")
                 p["shift"] = shift_val
+        if ident == "moss-sft-4step":
+            # BasicGuider has no negative branch. Its schedule comes from
+            # ManualSigmas, so a KSampler override cannot be honored here.
+            fixed = {"steps": 4, "cfg": 1.0, "sampler": "euler", "scheduler": "manual",
+                     "negative_prompt": "", "denoise": 1.0}
+            for key, value in fixed.items():
+                if isinstance(p.get(key), bool) or p.get(key) not in (None, "", value):
+                    raise WorkflowError(f"四步蒸馏固定 {key}={value!r}，如需自定义请使用 moss-sft")
+            if p.get("sampler_name") not in (None, "", "euler"):
+                raise WorkflowError("四步蒸馏只支持 Euler，如需自定义采样器请使用 moss-sft")
+            if p.get("loras") or "shift" in p:
+                raise WorkflowError("四步蒸馏使用固定 LoRA 和噪声序列，如需自定义 LoRA 或 Shift 请使用 moss-sft")
+            p.update(fixed)
         if record.get("workflow"):
             for field, target in record.get("mapping", {}).items():
                 if "." in field or (field in p and p[field] is not None):
@@ -1563,6 +1576,12 @@ class WorkflowStore:
                     for key in old_loads - used:
                         if prompt.get(key, {}).get("class_type") == "LoadImage":
                             del prompt[key]
+        # Preserve what the sampler actually used in the task and PNG metadata.
+        # The generic 0.65 img2img default is not connected on this txt2img graph.
+        if ident == "moss-sft" and prompt.get("9", {}).get("class_type") == "KSampler":
+            denoise = prompt["9"]["inputs"].get("denoise")
+            if isinstance(denoise, (int, float)):
+                p["denoise"] = denoise
         prompt = self._validate(prompt)
         if object_info is not None:
             prompt = adapt_seedvr2(prompt, object_info)
