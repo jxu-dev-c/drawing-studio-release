@@ -15,7 +15,7 @@ from urllib.parse import urlencode, urlsplit
 
 from starlette.websockets import WebSocketDisconnect
 
-from .runtime import AdapterError
+from .runtime import AdapterError, JupyterConnectionError
 from .drive import file_id, KINDS
 
 log = logging.getLogger(__name__)
@@ -771,9 +771,17 @@ class Comfy:
         name = str(PurePosixPath(image.get('subfolder') or '') / image['filename'])
         size = None
         while size is None or stream.tell() < size:
-            result = await self._run(MEDIA_CODE, {
-                'root': COMFY, 'name': name, 'offset': stream.tell(), 'length': MEDIA_CHUNK,
-            })
+            # A transient disconnect during a large export only costs this read.
+            # Never retry uploads or prompt submission after an ambiguous response.
+            payload = {'root': COMFY, 'name': name, 'offset': stream.tell(), 'length': MEDIA_CHUNK}
+            for attempt in range(3):
+                try:
+                    result = await self._run(MEDIA_CODE, payload, interrupt_on_timeout=False)
+                    break
+                except JupyterConnectionError:
+                    if attempt == 2:
+                        raise
+                    await asyncio.sleep(attempt + 1)
             if size is None:
                 size = result['size']
             chunk = base64.b64decode(result['data'], validate=True)

@@ -1,5 +1,5 @@
 import { defaultParams } from './defaultParams.js';
-import { h3Mode, H3_VIDEO_NODES } from './h3Video.js';
+import { h3Mode, H3_VIDEO_NODES, H3_T4_WORKFLOW, h3ExportModels, h3ExportSize, h3ShortClip } from './h3Video.js';
 import { shortSeedVR2ModelName } from './seedvr2Config.js';
 
 export const validTasks = tasks =>
@@ -109,7 +109,7 @@ export function workflowParams(w, models) {
     if (node.class_type === 'ModelSamplingAuraFlow' && out.shift === undefined && typeof i.shift === 'number') {
       out.shift = i.shift;
     }
-    if (w.id !== 'moss-sft-4step' && ['LoraLoader', 'LoraLoaderModelOnly'].includes(node.class_type)) {
+    if (w.id !== 'moss-sft-4step' && w.id !== H3_T4_WORKFLOW && ['LoraLoader', 'LoraLoaderModelOnly'].includes(node.class_type)) {
       out.loras.push({
         node_id: nodeId,
         id: resolve(i.lora_name),
@@ -168,6 +168,10 @@ export function workflowParams(w, models) {
       n => ['KSampler', 'KSamplerAdvanced', 'BasicScheduler'].includes(n.class_type) && n.inputs?.steps != null,
     );
     out.steps = sampler?.inputs.steps ?? 8;
+    if (w.id === H3_T4_WORKFLOW) {
+      delete out.duration_seconds;
+      Object.assign(out, h3ShortClip(out, 30), { steps: 2, cfg: 1, sampler: 'euler', scheduler: 'manual', denoise: 1 });
+    }
   }
   out.n = out.batch_size ?? 1;
   return out;
@@ -327,11 +331,13 @@ export function taskSpecLine(task) {
     return parts.join(' · ');
   }
   if (badge.kind === 'video') {
-    const w = first?.width || p.width;
-    const h = first?.height || p.height;
+    const [width, height] = h3ExportSize(p);
+    const w = first?.width || width;
+    const h = first?.height || height;
     if (w && h) parts.push(`${w}×${h}`);
     const dur = first?.duration ?? p.actual_duration_seconds ?? p.duration_seconds;
-    if (dur) parts.push(`${Number(dur).toFixed(1)}s`);
+    if (p.h3_output_frames) parts.push(`${p.h3_output_frames} 帧`);
+    if (dur) parts.push(`${Number(dur).toFixed(p.h3_output_frames ? 2 : 1)}s`);
     const fps = p.output_fps && p.output_fps !== 'off' ? p.output_fps : (p.fps || 24);
     parts.push(`${fps}fps`);
     if (Array.isArray(p.keyframes) && p.keyframes.length) parts.push(`${p.keyframes.length} 关键帧`);
@@ -374,7 +380,8 @@ export function h3VariantMeta(w) {
 
   const hasLatentUpscaler = nodes.some(n => String(n?.class_type || '').toLowerCase().includes('latentupscale'));
   let tier = 'fast8';
-  if (id.includes('refine8') || name.includes('潜空间精修') || hasLatentUpscaler) tier = 'refine8';
+  if (id === H3_T4_WORKFLOW) tier = 't4';
+  else if (id.includes('refine8') || name.includes('潜空间精修') || hasLatentUpscaler) tier = 'refine8';
   else if (id.includes('hq20') || name.includes('20步')) tier = 'hq20';
 
   return { route, precision, tier, isStudio: id.startsWith('h3-studio-') };
@@ -427,7 +434,7 @@ export function classifyWorkflow(w) {
     else if (h3.route === 'text') badges.push('文生视频');
     else badges.push('参考图 Ref2V');
     badges.push(h3.precision === 'bf16' ? 'BF16' : 'INT8');
-    badges.push(h3.tier === 'hq20' ? '20步高质' : h3.tier === 'refine8' ? '8步+1.2×精修' : '8步Turbo');
+    badges.push(h3.tier === 't4' ? 'T4 两步' : h3.tier === 'hq20' ? '20步高质' : h3.tier === 'refine8' ? '8步+1.2×精修' : '8步Turbo');
     return {
       category: 'video',
       categoryLabel: '视频 H3',
@@ -481,6 +488,7 @@ export function classifyWorkflow(w) {
 
 export function workflowQuickSpec(w) {
   if (!w?.workflow) return '';
+  if (w.id === H3_T4_WORKFLOW) return '30 / 60 帧 · 24 fps · 1080p / 4K';
   if (w.id === 'moss-sft-4step') return '4步 · FP16 · CFG 1 · Euler · 仅正向词';
   const meta = classifyWorkflow(w);
   if (!['moss', 'custom'].includes(meta.category)) return '';
@@ -499,7 +507,7 @@ export function workflowQuickSpec(w) {
 }
 
 export function workflowSupportsLora(w) {
-  if (w?.id === 'moss-sft-4step') return false;
+  if (w?.id === 'moss-sft-4step' || w?.id === H3_T4_WORKFLOW) return false;
   if (!w?.workflow) return true;
   return Object.values(w.workflow).some(n =>
     ['LoraLoader', 'LoraLoaderModelOnly', 'ModelSamplingAuraFlow', 'ModelSamplingSD3', 'UNETLoader', 'CheckpointLoaderSimple'].includes(
@@ -518,6 +526,9 @@ const isCatalogModelReady = m => {
 
 export function inspectWorkflowModels(w, models = []) {
   const refs = new Map();
+  if (w?.id === H3_T4_WORKFLOW) {
+    for (const [name] of h3ExportModels({ h3_output_resolution: 1080 })) refs.set(name, 'aux');
+  }
   for (const n of Object.values(w?.workflow || {})) {
     const i = n?.inputs || {};
     const cls = String(n?.class_type || '');
@@ -774,8 +785,11 @@ export function collectMissingWorkflowModels(selectedWorkflow, params = {}, mode
 
   if (selectedWorkflow?.workflow) {
     const paramLoras = Array.isArray(params?.loras) ? params.loras : [];
+    if (h3Mode(selectedWorkflow)) {
+      for (const [name, role] of h3ExportModels(params)) pushSpec(name, role);
+    }
 
-    for (const n of Object.values(selectedWorkflow.workflow)) {
+    for (const [nodeId, n] of Object.entries(selectedWorkflow.workflow)) {
       const i = n?.inputs || {};
       const cls = String(n?.class_type || '');
       const fields = [
@@ -793,7 +807,8 @@ export function collectMissingWorkflowModels(selectedWorkflow, params = {}, mode
         fields.push(['model', cls.includes('VAE') ? 'SeedVR2 VAE' : 'SeedVR2 DiT']);
       }
       for (const [k, role] of fields) {
-        pushSpec(i[k], role);
+        const mappedVae = selectedWorkflow.mapping?.video_vae === `${nodeId}.${k}` && params.video_vae;
+        pushSpec(mappedVae || i[k], role);
       }
     }
     for (const l of paramLoras) {

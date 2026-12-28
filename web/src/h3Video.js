@@ -1,5 +1,33 @@
 // ComfyUI nodes_minimax_h3.py: temporal_shape uses 17k+5 frames at 24 fps.
 export const H3_VIDEO_NODES=['MiniMaxH3ReferenceToVideo','MiniMaxH3ImageToVideo'];
+export const H3_T4_WORKFLOW='h3-fl2va-keyframes-t4-int8';
+export const h3Upscalers={anime:'realesr-animevideov3.pth',live_action:'realesr-general-x4v3.pth'};
+export function h3ExportModels(params) {
+ return Number(params.h3_output_resolution)?[[h3Upscalers[params.h3_style||'anime'],'超分']]:[];
+}
+export function h3NativeSize(item,base){
+ const source=item?.params?.h3_output_resolution?item.params:item;
+ const {width,height}=source||{};
+ if(width>0&&height>0&&width%32===0&&height%32===0)return {width,height};
+ if(!item?.width||!item?.height)return {width:base.width,height:base.height};
+ const [w,h]=videoOrientation(base.width,base.height,item.width<item.height);
+ return {width:w,height:h};
+}
+export function h3ShortClip(params,frames){
+ const next={...params,...videoTiming(frames/24),h3_output_frames:frames,
+  actual_duration_seconds:frames/24,output_fps:24,frame_interp:'off',
+  h3_output_resolution:params.h3_output_resolution??1080,h3_style:params.h3_style||'anime'};
+ delete next.duration_seconds;
+ return next;
+}
+export function h3ExportSize({width,height,h3_output_resolution}) {
+ const edge=Number(h3_output_resolution);
+ if(!edge)return [width,height];
+ let ratio=Math.max(width,height)/Math.min(width,height);
+ if(Math.abs(ratio*9/16-1)<=0.03)ratio=16/9;
+ const long=2*Math.round(edge*ratio/2);
+ return Number(width)<Number(height)?[edge,long]:[long,edge];
+}
 export function h3Mode(w){
  const nodes=Object.values(w?.workflow||{});
  const hasI2V=nodes.some(n=>n.class_type==='MiniMaxH3ImageToVideo');
@@ -9,6 +37,7 @@ export function h3Mode(w){
 }
 export const h3Video=w=>!!h3Mode(w);
 export const videoResolutions=[['480p',864,480],['约 720p',1280,736],['768p',1344,768]];
+export const t4VideoResolutions=[['T4',960,544],['16∶9',1024,576],...videoResolutions];
 export const videoDurations=[5,8,10,12,15];
 export const continueFrameOptions=[[5,'5 帧（约 0.21s · 推荐）'],[22,'22 帧（约 0.92s · 强惯性）']];
 export function videoOrientation(width,height,portrait=false){
@@ -16,7 +45,7 @@ export function videoOrientation(width,height,portrait=false){
  const long=width===height?Math.round(short*16/9/32)*32:Math.max(Number(width),Number(height));
  return portrait?[short,long]:[long,short];
 }
-export const frameInterpOptions=[['off','关'],['48','48fps'],['60','60fps']];
+export const frameInterpOptions=[['off','关 · 24 fps'],['48','48 fps'],['60','60 fps']];
 export const videoCrfOptions=[
  [12,'CRF 12 · 近无损母版（文件较大）'],
  [15,'CRF 15 · 极高画质（推荐）'],
@@ -92,11 +121,17 @@ export function videoPayload(params,workflow){
  const mode=h3Mode(workflow);
  if(mode){
   const original=Object.values(workflow.workflow).find(n=>H3_VIDEO_NODES.includes(n.class_type)).inputs;
+  const frames=Number(out.h3_output_frames??(workflow.id===H3_T4_WORKFLOW?30:0));
   const timing=out.duration_seconds!=null?videoTiming(out.duration_seconds):{fps:24,length:5+17*Math.max(0,Math.ceil(((out.length??original.length??124)-5)/17-1e-9))};
-  const frame_interp=parseFrameInterp(out.frame_interp);
-  const next={...out,...timing,fps:24,actual_duration_seconds:timing.length/24};
-  if(frame_interp){next.frame_interp=frame_interp;next.output_fps=frame_interp;}
-  else{delete next.frame_interp;delete next.output_fps;}
+  const next=frames?h3ShortClip(out,frames):{...out,...timing,fps:24,actual_duration_seconds:timing.length/24};
+  if(!frames){
+   const frame_interp=parseFrameInterp(out.frame_interp);
+   if(frame_interp){next.frame_interp=frame_interp;next.output_fps=frame_interp;}
+   else{delete next.frame_interp;delete next.output_fps;}
+   delete next.h3_output_resolution;
+   delete next.h3_output_frames;
+  }
+  if(!next.h3_output_resolution)delete next.h3_style;
   if(out.video_crf!=null&&out.video_crf!==''){next.video_crf=parseVideoCrf(out.video_crf,15);}
   else{delete next.video_crf;}
   if(mode==='ref'){
@@ -109,7 +144,9 @@ export function videoPayload(params,workflow){
     for(const key of ['source_video','source_video_id','continue_frames'])delete next[key];
    }
    if(Array.isArray(next.keyframes)){
-    next.keyframe_frames=computeKeyframeIndices(next.keyframes.length,timing.length,{
+    if(next.image==='first_frame.png')delete next.image;
+    if(next.last_image==='last_frame.png')delete next.last_image;
+    next.keyframe_frames=computeKeyframeIndices(next.keyframes.length,frames||timing.length,{
      continueMode:mode==='continue',
      continueFrames:next.continue_frames||5,
      customFrames:Array.isArray(next.keyframe_frames)&&next.keyframe_frames.length===next.keyframes.length?next.keyframe_frames:null,
@@ -120,6 +157,9 @@ export function videoPayload(params,workflow){
   }
   return next;
  }
+ delete out.h3_output_frames;
+ delete out.h3_output_resolution;
+ delete out.h3_style;
  const isVideoSeedvr2=workflow?.mode==='video_seedvr2'||out.mode==='video_seedvr2'||(out.workflow||out.workflow_id)==='video-seedvr2';
  if(isVideoSeedvr2){
   const next={...out,mode:'video_seedvr2',workflow:'video-seedvr2',workflow_id:'video-seedvr2'};

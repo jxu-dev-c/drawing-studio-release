@@ -4,7 +4,7 @@ import { api, list, post, resetDemo } from './api';
 import { IconButton, ErrorBox, ErrorBoundary, Status, TaskStatus, TaskProgress, isTaskActive, taskStage } from './ui';
 import Machine from './pages/Machine';
 import LlmStudio from './pages/LlmStudio';
-import { videoPayload } from './h3Video';
+import { H3_T4_WORKFLOW, h3NativeSize, videoPayload } from './h3Video';
 import { workflowParams, formatCu, normalizeTasksResponse, upsertTaskList, validTasks, taskTitle, h3VariantMeta, cleanModelName } from './taskData';
 import Draw, { defaultParams } from './pages/Draw';
 import Models from './pages/Models';
@@ -405,8 +405,7 @@ export default function App({ session, onLogout }) {
       ...base,
       project: item?.project || item?.album || '',
       prompt: item?.params?.prompt || base.prompt,
-      width: item?.width && item.width % 32 === 0 ? item.width : base.width,
-      height: item?.height && item.height % 32 === 0 ? item.height : base.height,
+      ...h3NativeSize(item, base),
       source_video: item.filename || '',
       source_video_id: item.id,
       continue_frames: base.continue_frames || 5,
@@ -421,15 +420,15 @@ export default function App({ session, onLogout }) {
   const keyframeFromVideo = async (item, framePath) => {
     const srcWorkflowId = String(item?.params?.workflow_id || item?.params?.workflow || '');
     const preferInt8 = srcWorkflowId.includes('int8') || String(item?.params?.model || '').toLowerCase().includes('int8');
-    const target = pickH3Workflow('h3-fl2va-keyframes', preferInt8);
+    const target = (srcWorkflowId === H3_T4_WORKFLOW && workflows.find(w => w.id === srcWorkflowId))
+      || pickH3Workflow('h3-fl2va-keyframes', preferInt8);
     const base = target ? workflowParams(target, models) : { ...defaultParams };
     window.dispatchEvent(new Event('studio:params-replaced'));
     setParams({
       ...base,
       project: item?.project || item?.album || '',
       prompt: item?.params?.prompt || base.prompt,
-      width: item?.width && item.width % 32 === 0 ? item.width : base.width,
-      height: item?.height && item.height % 32 === 0 ? item.height : base.height,
+      ...h3NativeSize(item, base),
       keyframes: [framePath],
       keyframe_frames: undefined,
       seed: -1,
@@ -439,6 +438,11 @@ export default function App({ session, onLogout }) {
   };
 
   const useModel = m => {
+    if ((params.workflow || params.workflow_id) === H3_T4_WORKFLOW) {
+      navigate('draw');
+      setNotice('T4 两步工作流已绑定模型。可在视频参数中选择动漫或真人超分。');
+      return;
+    }
     if ((params.workflow || params.workflow_id) === 'moss-sft-4step' && !['upscale', 'upscale_models'].includes(m.kind)) {
       navigate('draw');
       setNotice('四步蒸馏使用固定模型。如需自选模型或 LoRA，请先切换到常规工作流。');

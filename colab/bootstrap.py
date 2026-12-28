@@ -155,6 +155,36 @@ def ensure_extra_workers(count=2, cpu=False):
     return [p for p in ports if _port_healthy(p, timeout=2)]
 
 
+def _install_bundled_nodes(config):
+    # Bundled code supplied by Runtime, with no extra repositories or dependencies.
+    for key, name in (('studio_h3_video', 'drawing_studio_h3.py'), ('studio_moss_t4', 'drawing_studio_moss_t4.py')):
+        if config.get(key):
+            (COMFY / 'custom_nodes' / name).write_text(config[key], encoding='utf-8')
+
+
+_SEEDVR2_COMPAT_SHA256 = 'e9878d37fc252aa71f26a00f3b9c3e1c4f70b02cff0be507eabbbcfbb330afa2'
+
+
+def _seedvr2_native_bf16(node, dest, gpu):
+    """Optional workaround for BF16 emulation in the tested SeedVR2 extension on Colab T4."""
+    if (gpu != 'T4' or node.get('t4_native_bf16_check') is not True
+            or node['url'].removesuffix('.git') != 'https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler'
+            or node.get('ref') != 'f7362118d67db1045f4374428a0f5c814c7d0b7a'):
+        return
+    import hashlib
+    path = dest / 'src' / 'optimization' / 'compatibility.py'
+    if not path.is_file() or path.is_symlink():
+        return
+    original = path.read_bytes()
+    if hashlib.sha256(original).hexdigest() != _SEEDVR2_COMPAT_SHA256:
+        print('SeedVR2 compatibility.py already patched or changed, leaving it unchanged.', flush=True)
+        return
+    # The upstream matmul probe succeeds even on a T4 with emulated BF16.
+    path.write_bytes(original.replace(b'BFLOAT16_SUPPORTED = _probe_bfloat16_support()',
+                                      b'BFLOAT16_SUPPORTED = torch.cuda.is_bf16_supported(including_emulation=False)'))
+    print('Using native BF16 detection for SeedVR2 on T4.', flush=True)
+
+
 def bootstrap(config=None):
     config = config or {}
     COMFY.parent.mkdir(parents=True, exist_ok=True)
@@ -163,9 +193,7 @@ def bootstrap(config=None):
     _run(['git', 'fetch', '--depth', '1', 'origin', str(config.get('comfy_ref') or 'master')], COMFY)
     _run(['git', 'checkout', '--detach', 'FETCH_HEAD'], COMFY)
     _run([sys.executable, '-m', 'pip', 'install', '-r', str(COMFY / 'requirements.txt'), 'websocket-client'], COMFY)
-    # Bundled code supplied by Runtime, with no extra repositories or dependencies.
-    if config.get('studio_moss_t4'):
-        (COMFY / 'custom_nodes' / 'drawing_studio_moss_t4.py').write_text(config['studio_moss_t4'], encoding='utf-8')
+    _install_bundled_nodes(config)
     # Only repositories explicitly configured by the owner are installed/executed.
     for node in config.get('custom_nodes') or []:
         import re
@@ -186,6 +214,7 @@ def bootstrap(config=None):
             req = dest / 'requirements-no-cupy.txt'
         if req.exists():
             _run([sys.executable, '-m', 'pip', 'install', '-r', str(req)], dest)
+        _seedvr2_native_bf16(node, dest, config.get('gpu'))
         if name == 'ComfyUI-Frame-Interpolation':
             # RIFE looks in this node's ckpts/rife, not ComfyUI/models. Link Drive-synced weights.
             vfi_ckpts = dest / 'ckpts' / 'rife'
@@ -203,8 +232,9 @@ def bootstrap(config=None):
     _start(bool(config.get('cpu')), workers=config.get('comfy_workers'))
 
 
-def restart_comfy(workers=None):
+def restart_comfy(workers=None, bundled=None):
     config = json.loads(STATE.read_text()) if STATE.exists() else {}
+    _install_bundled_nodes(bundled or {})
     _stop()
     if workers is None:
         workers = len(config.get('workers') or {}) or 1

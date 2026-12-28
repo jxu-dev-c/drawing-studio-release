@@ -7,6 +7,8 @@ import {
   SEEDVR2_FIELD_DOCS,
   SEEDVR2_COLOR_OPTIONS,
   SEEDVR2_ATTENTION_OPTIONS,
+  SEEDVR2_TILE_SIZE_OPTIONS,
+  SEEDVR2_MAX_RESOLUTION_OPTIONS,
   isHighVramRuntime,
   snapEven,
   snapFrameBatchSize,
@@ -80,6 +82,18 @@ test('all three one-click presets configure full_hd, balanced, and low_vram clea
 
   // Tweaking any field turns detection into 'custom'
   assert.equal(detectSeedVR2Preset({ ...fullImg, input_noise_scale: 0.12 }, 'image'), 'custom');
+});
+
+test('standalone T4 video refinement accepts the tested small tiles without changing the preset', () => {
+  assert.ok(SEEDVR2_TILE_SIZE_OPTIONS.includes(384));
+  assert.ok(SEEDVR2_MAX_RESOLUTION_OPTIONS.some(([v]) => v === 1920));
+  const low = getSeedVR2Preset('low_vram', 'video');
+  const settings = { ...low, resolution: 1080, max_resolution: 1920, temporal_overlap: 1,
+    encode_tile_size: 384, decode_tile_size: 384, encode_tile_overlap: 64, decode_tile_overlap: 64 };
+  const fields = buildSeedVR2SubmitFields(settings, 'video');
+  assert.deepEqual(fields.seedvr2, { ...settings, seedvr2_preset: 'custom' });
+  assert.equal(low.encode_tile_size, 768);
+  assert.equal(low.resolution, 720);
 });
 
 test('normalization snaps even resolution, aligns 4n+1 batch size, and guards BlockSwap offload', () => {

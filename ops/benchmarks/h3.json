@@ -1,0 +1,33 @@
+{
+  "cel": {
+    "seed": 713092,
+    "detail_center": [0.51, 0.25],
+    "style": "anime",
+    "prompt": "integrated_multimodal_description: [Shot 1] A single continuous shot in hand-drawn Japanese anime style. On the roof of an observatory at blue hour an adult astronomer holds a paper star chart at her chest. The wind lifts her short violet hair toward screen left. She blinks and gradually raises her amber eyes to a shooting star at the upper right, then tilts her chin up to follow it. The silver crescent hairpin catches the light. The chart trembles slightly between her hands. A subtle camera push in, crisp ink outlines and clean two-tone shadows.\n\noverall_soundscape: A steady rooftop breeze and soft paper rustling. No speech.\n\nnon_diegetic_music: None."
+  },
+  "portrait": {
+    "seed": 863184,
+    "detail_center": [0.55, 0.30],
+    "style": "live_action",
+    "prompt": "integrated_multimodal_description: [Shot 1] Live-action period drama, quiet naturalistic medium close-up. In a watchmaker's workshop, an elderly craftsman in a dark green linen apron steadies a gold pocket watch in his left hand. He slowly withdraws the tip of the screwdriver with his right hand, rotates the watch slightly towards the window and inspects the dial through his wire glasses. His eyes follow the watch. Daylight from camera left grazes his silver whiskers, skin creases and the fine glass rim. Locked camera, realistic movement in one continuous take.\n\noverall_soundscape: Close soft ticking, distant room tone and a tiny metallic click. No speech.\n\nnon_diegetic_music: None."
+  },
+  "duo": {
+    "seed": 911306,
+    "detail_center": [0.50, 0.46],
+    "style": "anime",
+    "prompt": "integrated_multimodal_description: [Shot 1] A continuous medium shot from a hand-painted anime movie. Two adults in patterned yukata at a summer night festival share a red goldfish lantern. The glowing lantern swings gently from side to side as they lift it together, and they glance from the lantern to one another. A breeze brushes loose strands of black hair to screen left. Small distant fireworks bloom in the deep blue sky behind the warm festival lights. Clean outlines, expressive eyes and stable warm colors. A slow dolly toward them.\n\noverall_soundscape: Distant festival chatter, a soft wind and faraway fireworks. No dialogue.\n\nnon_diegetic_music: None."
+  },
+  "action": {
+    "seed": 2718,
+    "detail_center": [0.45, 0.51],
+    "style": "anime",
+    "prompt": "integrated_multimodal_description: [Shot 1] A low-angle single tracking shot in Japanese action anime style. An adult skateboarder in a blue jacket and black helmet completes a kickflip at golden hour. The yellow deck spins under the white sneakers, he lands with bent knees and rolls down the curved concrete ramp toward the right, arms open for balance. The camera tracks his full body and board. The loose jacket billows. Sharp animated contours and clean cel shadows against the pale sky.\n\noverall_soundscape: Wheels rattling over concrete, a sharp clack and a rush of air. No dialogue.\n\nnon_diegetic_music: None."
+  },
+  "watch": {
+    "seed": 481239,
+    "detail_center": [0.54, 0.61],
+    "style": "live_action",
+    "landscape": true,
+    "prompt": "integrated_multimodal_description: [Shot 1] Live-action film, one locked-off close-up of a watchmaker's hands. His left hand steadies a small open gold pocket watch in front of a dark green linen apron. The right hand slowly lifts a precision screwdriver a few centimeters away from the dial. A thin reflection of the window slides along the gold rim as he tilts the watch toward the light. The face of the watch stays visible. Natural skin texture, fine metalwork, soft daylight.\n\noverall_soundscape: Quiet workshop room tone with a faint ticking sound. No speech.\n\nnon_diegetic_music: None."
+  }
+}

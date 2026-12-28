@@ -107,12 +107,13 @@ export const SEEDVR2_OFFLOAD_OPTIONS = [
   ['cpu', 'cpu · 卸载至内存（省显存 · BlockSwap 必需）'],
 ];
 
-export const SEEDVR2_TILE_SIZE_OPTIONS = [512, 768, 1024, 1536, 2048];
+export const SEEDVR2_TILE_SIZE_OPTIONS = [384, 512, 768, 1024, 1536, 2048];
 export const SEEDVR2_TILE_OVERLAP_OPTIONS = [64, 128, 256];
 export const SEEDVR2_IMAGE_RESOLUTION_PRESETS = [1080, 1440, 2048, 2560, 3072];
 export const SEEDVR2_VIDEO_RESOLUTION_PRESETS = [720, 1080, 1440, 2048];
 export const SEEDVR2_MAX_RESOLUTION_OPTIONS = [
   [0, '0 · 不限制最长边'],
+  [1920, '1920 px'],
   [2560, '2560 px'],
   [3072, '3072 px'],
   [4096, '4096 px（4K 上限推荐）'],
@@ -363,7 +364,7 @@ export const SEEDVR2_FIELD_DOCS = {
     title: '分块尺寸（Tile Size）',
     what: '每个 VAE 分块的宽高像素大小（须为 32 的倍数），仅在对应分块开关打开时生效。',
     impact: '块越大，切分越少、速度越快、色调越一致，但单块显存更高；块越小（如 512/768）越省显存但耗时更长。',
-    recommend: '大显存大块：1536~2048；均衡推荐：1024；低显存 L4/T4：768（极极限可 512）。',
+    recommend: '大显存可选 1536~2048，日常推荐 1024。T4 精修 1080p 视频可用 384 分块和 64 像素重叠。',
   },
   tile_overlap: {
     title: '分块重叠像素（Tile Overlap）',
