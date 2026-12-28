@@ -417,6 +417,7 @@ export function TaskProgress({ task, model = false }) {
     const total = task.total_steps ?? task.sampling_steps;
     const percent = knownNumber(step) && knownNumber(total) && total > 0 ? Math.min(100, (step / total) * 100) : null;
     const phaseLabel =
+      (task.queued_on_gpu && '已排入 GPU，等待前一张') ||
       {
         model_loading: '模型加载',
         loading_model: '模型加载',

@@ -89,8 +89,9 @@
    - 任务记录在 SQLite `records`（`kind='tasks'`）及 `tasks_index` 中。服务重启时，`Tasks.start()` 自动恢复 `queued` 任务、接管已下发但未完成的 `prompt_id` 避免重复生图，并将提交前中断的任务标记为可重试失败态。
 2. **双端口并发调度（`8188 / 8189`）**：
    - 当 Colab 开启 `comfy_workers=2` 时，普通轻量出图任务可在双端口并行执行；任何 `media_kind == "video"` 或 `free_gpu_before_run == True`（如 SeedVR2 精修）的重任务会强制独占互斥执行。
+   - **T4 四步流水线**：实际显卡为 T4 时，`moss-sft-4step` 可在 `8188` 上同时有多个任务在途（设置 `moss_t4_concurrency`，1 到 3，默认 2）。前一个任务拿到 `prompt_id` 后，下一个才会提交到同一个 ComfyUI 队列，采样仍逐张进行。其他工作流和重任务不会与它们同时在途。实测见 [MOSS_T4.md](./docs/MOSS_T4.md#两路并发)。
 3. **SSE 实时进度与计时统计**：
-   - 通过 `/api/events` 推送采样步数（`sampling_step` / `total_steps`）、模型同步进度、分段耗时（`queue_seconds` / `prep_seconds` / `infer_seconds` / `upload_seconds`）与当次估算 CU 消耗，支持随时取消排队或运行中任务（向 ComfyUI 发 `/interrupt`）。
+   - 通过 `/api/events` 推送采样步数（`sampling_step` / `total_steps`）、模型同步进度、分段耗时（`queue_seconds` / `prep_seconds` / `infer_seconds` / `upload_seconds`）与当次估算 CU 消耗，支持随时取消排队或运行中任务（向 ComfyUI 发带 `prompt_id` 的 `/interrupt`，不会误停下一个任务）。
 4. **分页与筛选**：支持按状态（`active` / `completed` / `failed` / `cancelled`）、媒体类型（`image` / `video`）与关键字分页检索（`tasks_index`）。
 
 ### 2.3 模型与工作流管理（`web/src/pages/Models.jsx` + `backend/workflows.py`）

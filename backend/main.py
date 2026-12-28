@@ -39,6 +39,7 @@ from .public_api import (
 from .auth import Auth, digest, password_hash, password_hash_async
 from .gallery import Gallery, normalize_project_name, record_project
 from .release import API_LEVEL, ActiveRequests, Release
+from .tasks import MOSS_T4_MAX_CONCURRENCY, moss_t4_concurrency
 from .vault import VaultError
 
 mimetypes.add_type('image/webp', '.webp')
@@ -576,6 +577,7 @@ async def get_settings():
         result['prune_local_after_archive'] = True
     if result.get('comfy_workers') is None:
         result['comfy_workers'] = 1
+    result['moss_t4_concurrency'] = moss_t4_concurrency(result)
     if drive and not result.get('drive_folder_url'):
         try:
             cached = drive._folders or {}
@@ -606,6 +608,7 @@ WRITABLE_SETTINGS_FIELDS = frozenset({
     'mode',
     'high_ram',
     'comfy_workers',
+    'moss_t4_concurrency',
     'idle_minutes',
     'api_gpu_hours',
     'comfy_url',
@@ -651,6 +654,10 @@ async def update_settings(request: Request):
         except (TypeError, ValueError) as exc:
             raise HTTPException(400, 'ComfyUI 并发数须为 1 或 2') from exc
         patch['comfy_workers'] = max(1, min(2, workers))
+    if 'moss_t4_concurrency' in patch:
+        count = patch['moss_t4_concurrency']
+        if type(count) is not int or not 1 <= count <= MOSS_T4_MAX_CONCURRENCY:
+            raise HTTPException(400, f'T4 四步并发数须为 1 到 {MOSS_T4_MAX_CONCURRENCY} 的整数')
     if 'api_gpu_hours' in patch:
         try:
             hours = float(patch['api_gpu_hours'])
@@ -662,7 +669,7 @@ async def update_settings(request: Request):
     if patch:
         patch['id'] = 'main'
         db.save('settings', patch)
-    if 'comfy_workers' in patch and tasks is not None:
+    if patch.keys() & {'comfy_workers', 'moss_t4_concurrency'} and tasks is not None:
         async with tasks._cond:
             tasks._cond.notify_all()
     if drive and any(k.startswith('drive_') for k in patch):

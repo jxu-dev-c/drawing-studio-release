@@ -1,4 +1,4 @@
-"""Persistent single-worker queue for native ComfyUI.
+"""Persistent queue for native ComfyUI.
 
 Tasks(db, runtime, comfy, drive, workflows, emit, *, gallery=None,
       sync_model=None, poll_interval=1.0)
@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import datetime, timezone
 import inspect
 import hashlib
 import json
@@ -51,6 +51,10 @@ from .public_api import MAX_IMAGES
 log = logging.getLogger(__name__)
 TERMINAL = {"completed", "failed", "cancelled"}
 MOSS_T4_NODE = "DrawingStudioMossT4"
+MOSS_FAST_WORKFLOW = "moss-sft-4step"
+# Tasks in flight per T4 worker, counting the one on the GPU.
+MOSS_T4_MAX_CONCURRENCY = 3
+MOSS_T4_CONCURRENCY = 2
 
 
 def _can_use_moss_t4(row, gpu):
@@ -70,6 +74,33 @@ def _can_use_moss_t4(row, gpu):
         and shift.get("class_type") == "ModelSamplingAuraFlow" and shift["inputs"].get("model") == ["1", 0]
         and sampler.get("class_type") == "KSampler" and sampler["inputs"].get("model") == ["2", 0]
     )
+
+
+def _can_pipeline(row):
+    """Short MOSS previews that keep the same weights loaded from one prompt to the next."""
+    params = (row or {}).get("params") or {}
+    return (
+        (params.get("workflow_id") or params.get("workflow")) == MOSS_FAST_WORKFLOW
+        and not params.get("refinement_workflow") and not Tasks._is_heavy_task(row)
+    )
+
+
+def moss_t4_concurrency(settings):
+    try:
+        count = int((settings or {}).get("moss_t4_concurrency") or MOSS_T4_CONCURRENCY)
+    except (TypeError, ValueError):
+        count = MOSS_T4_CONCURRENCY
+    return max(1, min(MOSS_T4_MAX_CONCURRENCY, count))
+
+
+def _comfy_seconds(history):
+    """Time ComfyUI spent on this prompt alone, without waiting behind another one."""
+    times = {}
+    for message in ((history or {}).get("status") or {}).get("messages") or []:
+        if isinstance(message, (list, tuple)) and len(message) == 2 and isinstance(message[1], dict):
+            times[message[0]] = _finite_num(message[1].get("timestamp"))
+    start, end = times.get("execution_start"), times.get("execution_success")
+    return round((end - start) / 1000, 2) if start and end and end > start else None
 
 
 async def _await(value):
@@ -114,7 +145,9 @@ class Tasks:
         self.api_paused = lambda: False
         self.worker_ports = (8188, 8189)
         self.workers = {}
-        self.active_tasks = {p: None for p in self.worker_ports}
+        # One loop per port. The extra lanes of 8188 only queue a MOSS preview behind a running one.
+        self.slots = [(p, 0) for p in self.worker_ports] + [(8188, lane) for lane in range(1, MOSS_T4_MAX_CONCURRENCY)]
+        self.active_tasks = {slot: None for slot in self.slots}
         self.active_heavy_port = None
         self.worker_signatures = {p: None for p in self.worker_ports}
         self.pending_ids = []
@@ -138,11 +171,7 @@ class Tasks:
 
     @property
     def current_id(self):
-        for p in self.worker_ports:
-            tid = self.active_tasks.get(p)
-            if tid:
-                return tid
-        return None
+        return next((tid for tid in self.active_tasks.values() if tid), None)
 
     @staticmethod
     def _is_heavy_task(row):
@@ -177,6 +206,23 @@ class Tasks:
         except (TypeError, ValueError):
             n = 1
         return max(1, min(len(self.worker_ports), n))
+
+    def _peers(self, port, ident=None):
+        """Other tasks already in flight on this ComfyUI process."""
+        rows = [self.db.get("tasks", tid) for (p, _), tid in self.active_tasks.items() if p == port and tid and tid != ident]
+        return [r for r in rows if r]
+
+    def _can_join(self, port, peers):
+        """Queue another preview in ComfyUI while its predecessor samples.
+
+        A T4 is fully busy during sampling but idles while an image is saved, fetched
+        and archived. A second prompt fills that gap without sharing GPU memory.
+        """
+        if port != 8188 or len(peers) >= moss_t4_concurrency(self.db.get("settings", "main")):
+            return False
+        gpu = (getattr(self.runtime, "handle", None) or {}).get("actual_gpu") or ""
+        # A submitted peer has already synced the weights and checked the nodes.
+        return "T4" in gpu.split() and all(r.get("prompt_id") and _can_pipeline(r) for r in peers)
 
     async def _refresh_active_ports(self, force=False):
         now_m = time.monotonic()
@@ -400,8 +446,8 @@ class Tasks:
                         await self._save(row, status="failed", stage="interrupted", retryable=True,
                                          error="服务重启中断了提交；未确认的请求不会自动重复执行，请重试", finished_at=now())
             self._cond.notify_all()
-        for port in self.worker_ports:
-            self.workers[port] = asyncio.create_task(self._run_worker(port), name=f"drawing-studio-worker-{port}")
+        for port, lane in self.slots:
+            self.workers[port, lane] = asyncio.create_task(self._run_worker(port, lane), name=f"drawing-studio-worker-{port}-{lane}")
 
     async def stop(self):
         self._stopping = True
@@ -438,11 +484,15 @@ class Tasks:
         return row
 
     async def _cancel_remote(self, prompt_id, port=8188):
-        queue = await self._comfy_req(port, "GET", "/queue")
-        # Native /interrupt is global per instance. Only interrupt when this exact prompt runs.
-        if any(str(item[1]) == prompt_id for item in queue.get("queue_running", [])):
-            await self._comfy_req(port, "POST", "/interrupt", json={})
-        elif any(str(item[1]) == prompt_id for item in queue.get("queue_pending", [])):
+        # A pending prompt can start before the delete arrives, so look once more.
+        for _ in range(2):
+            queue = await self._comfy_req(port, "GET", "/queue")
+            if any(str(item[1]) == prompt_id for item in queue.get("queue_running", [])):
+                # Naming the prompt keeps ComfyUI from interrupting the next one if this just finished.
+                await self._comfy_req(port, "POST", "/interrupt", json={"prompt_id": prompt_id})
+                return
+            if not any(str(item[1]) == prompt_id for item in queue.get("queue_pending", [])):
+                return
             await self._comfy_req(port, "POST", "/queue", json={"delete": [prompt_id]})
 
     def waits_for_gpu(self, row):
@@ -455,12 +505,11 @@ class Tasks:
         if ident in self.cancelled or (row and row.get("cancel_requested")):
             raise TaskCancelled()
 
-    async def _acquire_next(self, port):
+    async def _acquire_next(self, port, lane=0):
         while not self._stopping:
             if port != 8188:
-                desired = self._desired_workers()
-                ports = await self._refresh_active_ports()
-                if desired < 2 or port not in ports:
+                # Skip the probe when unused. It would hold up the kernel channel of running tasks.
+                if self._desired_workers() < 2 or port not in await self._refresh_active_ports():
                     async with self._cond:
                         if self._stopping:
                             return None, False
@@ -487,9 +536,16 @@ class Tasks:
 
                 chosen_idx = None
                 is_heavy = False
+                peers = self._peers(port)
+                if (peers or lane) and not (peers and self._can_join(port, peers)):
+                    # Woken when a peer reaches ComfyUI or finishes, or a task arrives.
+                    await self._cond.wait()
+                    continue
 
                 for idx, tid in enumerate(self.pending_ids):
                     r = rows_map[tid]
+                    if peers and not _can_pipeline(r):
+                        continue
                     if r.get("prompt_id") and int(r.get("worker_port") or 8188) == port:
                         chosen_idx = idx
                         is_heavy = self._is_heavy_task(r)
@@ -498,18 +554,21 @@ class Tasks:
                 if chosen_idx is None:
                     my_sig = self.worker_signatures.get(port)
                     normal_candidates = []
+                    scanned = 0
                     for idx, tid in enumerate(self.pending_ids):
                         r = rows_map[tid]
                         if r.get("prompt_id") or self.waits_for_gpu(r):
                             continue
                         if self._is_heavy_task(r):
-                            if not normal_candidates:
-                                if port == 8188 and all(v is None for p, v in self.active_tasks.items() if p != 8188):
+                            if not scanned:
+                                if port == 8188 and not any(self.active_tasks.values()):
                                     chosen_idx = idx
                                     is_heavy = True
                             break
-                        normal_candidates.append((idx, r))
-                        if len(normal_candidates) >= 6:
+                        scanned += 1
+                        if not peers or (_can_pipeline(r) and self._task_signature(r) == self._task_signature(peers[0])):
+                            normal_candidates.append((idx, r))
+                        if scanned >= 6:
                             break
 
                     if chosen_idx is None and normal_candidates:
@@ -522,7 +581,7 @@ class Tasks:
 
                 if chosen_idx is not None:
                     ident = self.pending_ids.pop(chosen_idx)
-                    self.active_tasks[port] = ident
+                    self.active_tasks[port, lane] = ident
                     if is_heavy:
                         self.active_heavy_port = port
                     return ident, is_heavy
@@ -533,9 +592,9 @@ class Tasks:
                     pass
         return None, False
 
-    async def _run_worker(self, port):
+    async def _run_worker(self, port, lane=0):
         while not self._stopping:
-            ident, is_heavy = await self._acquire_next(port)
+            ident, is_heavy = await self._acquire_next(port, lane)
             if not ident:
                 continue
             try:
@@ -578,7 +637,7 @@ class Tasks:
                 log.warning("Task %s (port %s) failed: %s", ident, port, err_msg)
             finally:
                 async with self._cond:
-                    self.active_tasks[port] = None
+                    self.active_tasks[port, lane] = None
                     if self.active_heavy_port == port:
                         self.active_heavy_port = None
                     self.cancelled.discard(ident)
@@ -900,6 +959,10 @@ class Tasks:
             if kind not in {'executing', 'progress', 'execution_start', 'execution_success', 'execution_error', 'execution_interrupted'}:
                 continue
             fields = {}
+            if cur.get('queued_on_gpu'):
+                # Count from when this prompt gets the GPU, not from its place behind another one.
+                started = now()
+                fields.update(queued_on_gpu=False, started_at=started, generating_started_at=started)
             if kind == 'executing' or (kind == 'progress' and data.get('node') is not None):
                 node_id = str(data['node']) if data.get('node') is not None else None
                 node = graph.get(node_id, {})
@@ -956,7 +1019,7 @@ class Tasks:
 
     async def _execute(self, row, port=8188):
         params = row.get('params') or {}
-        reuse = (params.get('workflow_id') or params.get('workflow')) == H3_T4_WORKFLOW
+        reuse = (params.get('workflow_id') or params.get('workflow')) in (H3_T4_WORKFLOW, MOSS_FAST_WORKFLOW)
         channel = getattr(self.runtime, 'task_channel', None) if reuse else None
         async with channel() if channel else nullcontext():
             try:
@@ -1092,8 +1155,14 @@ class Tasks:
             if not isinstance(response, dict) or not response.get("prompt_id"):
                 raise RuntimeError("ComfyUI 拒绝工作流: " + json.dumps(response, ensure_ascii=False))
             gen_started = now()
+            fields = {}
+            if any(peer.get("stage") == "generating" for peer in self._peers(port, ident)):
+                # Balance changes in this window also pay for the task ahead.
+                fields = {"queued_on_gpu": True, "cu_balance_start": None}
             row = await self._save(row, prompt_id=str(response["prompt_id"]), stage="generating", progress=None,
-                                   generating_started_at=gen_started, sync_seconds=sync_sec)
+                                   generating_started_at=gen_started, sync_seconds=sync_sec, **fields)
+            async with self._cond:
+                self._cond.notify_all()
         else:
             row = await self._save(row, worker_port=port)
             await self._open_execution(ident, port=port)
@@ -1104,8 +1173,16 @@ class Tasks:
         gen_start_ep = _parse_iso(latest.get("generating_started_at") or latest.get("started_at"))
         arch_ep = _parse_iso(arch_started)
         gen_sec = round(max(0.0, arch_ep - gen_start_ep), 2) if gen_start_ep is not None and arch_ep is not None else None
+        timing = {"gen_seconds": gen_sec} if gen_sec is not None else {}
+        comfy_sec = _comfy_seconds(history) if latest.get("queued_on_gpu") is not None else None
+        if comfy_sec and (latest["queued_on_gpu"] or gen_sec is None or gen_sec < comfy_sec):
+            # The start event was missed or seen late. ComfyUI recorded the real duration.
+            began = datetime.fromtimestamp(arch_ep - comfy_sec, timezone.utc).isoformat()
+            timing = {"gen_seconds": comfy_sec, "started_at": began, "generating_started_at": began}
+        if latest.get("queued_on_gpu"):
+            timing["queued_on_gpu"] = False
         row = await self._save(latest, stage="archiving", progress=0.95, output_refs=history.get("outputs", {}),
-                               archiving_started_at=arch_started, **({"gen_seconds": gen_sec} if gen_sec is not None else {}),
+                               archiving_started_at=arch_started, **timing,
                                current_node=None, node_type=None, node_label=None, execution_phase=None,
                                sampling_step=None, total_steps=None)
         await self._archive(row, history, port=port)

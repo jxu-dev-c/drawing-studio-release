@@ -759,7 +759,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
             )}
             {isMoss4Step && (
               <p className="muted small" role="status">
-                T4 推荐单张生成。固定 4 步、FP16 计算、Euler、CFG 1 和手动噪声序列。构图、文字和细节可能变化。需要负向词、自选 LoRA 或原版画质时请切回 28 步。
+                T4 默认两路并发，多个提示词可一起提交，每个任务出一张。固定 4 步、FP16 计算、Euler、CFG 1 和手动噪声序列。构图、文字和细节可能变化。需要负向词、自选 LoRA 或原版画质时请切回 28 步。
               </p>
             )}
 
