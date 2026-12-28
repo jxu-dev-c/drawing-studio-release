@@ -257,7 +257,7 @@ result = client.images.generate(
 
 **MiniMax H3 on a T4**  Choose Video → Route A → INT8 → T4. The short clip preset exports exactly 30 or 60 frames at 24 fps. Save a native clip for separate SeedVR2 processing in the gallery, or upscale to 1080p or 4K during export. See the [setup, measurements and quality limits](docs/H3_T4.md).
 
-**MOSS SFT on a T4.** The standard `moss-sft` graph keeps 28 steps and negative prompts. Compatible T4 workers can fuse the SiTU activation after a numerical check. For a faster preview, choose `moss-sft-4step` and download its four-step LoRA. Distillation can change composition, hands and text. See the [T4 measurements and comparison procedure](docs/MOSS_T4.md).
+**MOSS SFT on a T4.** The standard `moss-sft` graph keeps 28 steps and negative prompts. Compatible T4 workers can fuse the SiTU activation after a numerical check. For a faster preview, choose `moss-sft-4step` and download its four-step LoRA. Distillation can change composition, hands and text. Consecutive four-step tasks run two in flight by default, with 1.46x the measured throughput of submitting one at a time. See the [T4 measurements and comparison procedure](docs/MOSS_T4.md).
 
 ### 3. Zero-Dependency CLI Tools & Async Task Queue
 

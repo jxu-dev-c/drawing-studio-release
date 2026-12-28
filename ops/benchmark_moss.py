@@ -3,6 +3,7 @@
 Run from the repository root with python -m ops.benchmark_moss --help.
 Uses the same submit, polling and PNG download path as the server. No GPU
 allocation, model downloads, production task database or Drive uploads.
+--concurrency submits every case at once and measures the throughput of the queue.
 """
 import argparse
 import asyncio
@@ -13,6 +14,7 @@ import math
 import os
 import statistics
 import tempfile
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -20,7 +22,7 @@ from PIL import Image
 from backend.comfy import Comfy
 from backend.database import Database
 from backend.runtime import Runtime
-from backend.tasks import MOSS_T4_NODE, Tasks
+from backend.tasks import MOSS_T4_MAX_CONCURRENCY, MOSS_T4_NODE, Tasks
 from backend.workflows import WorkflowStore
 
 
@@ -39,13 +41,15 @@ class LocalResults:
 
     def __init__(self, directory):
         self.directory = directory
+        self.cases = {}
+        self.digests = {}
 
     async def archive(self, task_id, content, filename, params, **kwargs):
         with Image.open(io.BytesIO(content)) as image:
             if image.format != 'PNG' or image.size != (832, 1248):
                 raise ValueError(f'Unexpected output format or size: {image.format} {image.size}')
-            self.digest = hashlib.sha256(image.convert('RGB').tobytes()).hexdigest()
-        (self.directory / f'{self.case}.png').write_bytes(content)
+            self.digests[task_id] = hashlib.sha256(image.convert('RGB').tobytes()).hexdigest()
+        (self.directory / f'{self.cases[task_id]}.png').write_bytes(content)
         return {'id': task_id, 'filename': filename, 'archive_status': 'saved'}
 
 
@@ -64,7 +68,23 @@ def execution_seconds(history, graph):
     return elapsed / 1000
 
 
-def reference_cases(directory, cases, offset):
+def queue_stats(records, wall_seconds):
+    """Throughput of consecutive prompts. Idle time is measured on the worker's own clock."""
+    rows = sorted(records, key=lambda r: r['start_ms'])
+    if any(b['start_ms'] < a['end_ms'] for a, b in zip(rows, rows[1:])):
+        raise RuntimeError('Prompts overlapped inside ComfyUI')
+    gaps = [(b['start_ms'] - a['end_ms']) / 1000 for a, b in zip(rows, rows[1:])]
+    span = (rows[-1]['end_ms'] - rows[0]['start_ms']) / 1000
+    return {
+        'images': len(rows), 'wall_s': round(wall_seconds, 2), 'per_image_s': round(wall_seconds / len(rows), 3),
+        'images_per_minute': round(60 * len(rows) / wall_seconds, 3),
+        'comfy_median_s': statistics.median(r['comfy_s'] for r in rows),
+        'gap_median_s': round(statistics.median(gaps), 3), 'gap_max_s': round(max(gaps), 3),
+        'gpu_busy_percent': round(100 * (1 - sum(gaps) / span), 1),
+    }
+
+
+def reference_cases(directory, cases, offset, workflow='moss-sft'):
     """Reject mismatched comparisons before spending GPU time."""
     rows = (directory / 'timings.jsonl').read_text(encoding='utf-8').splitlines()
     refs = {r['case']: r for r in map(json.loads, rows)}
@@ -74,13 +94,80 @@ def reference_cases(directory, cases, offset):
     negative = standard['workflow']['7']['inputs']['text']
     for name, case in cases.items():
         ref = refs.get(name, {})
-        if (ref.get('workflow') != 'moss-sft' or ref.get('seed') != case['seed'] + offset
+        # The four-step graph has no negative branch.
+        negative_digest = text_digest(case.get('negative_prompt', negative)) if workflow == 'moss-sft' else None
+        if (ref.get('workflow') != workflow or ref.get('seed') != case['seed'] + offset
                 or ref.get('prompt_sha256') != text_digest(case['prompt'])
-                or ref.get('negative_prompt_sha256') != text_digest(case.get('negative_prompt', negative))
+                or ref.get('negative_prompt_sha256') != negative_digest
                 or ref.get('t4_kernel_node') is not False or not ref.get('rgb_sha256')
                 or not isinstance(ref.get('gen_s'), (int, float)) or not math.isfinite(ref['gen_s']) or ref['gen_s'] <= 0):
             raise ValueError(f'Reference is missing or mismatched for {name}')
     return refs
+
+
+async def measure(comfy, job, name, workflow, stats, digest):
+    pid = job['prompt_id']
+    history = (await comfy.request('GET', '/history/' + pid))[pid]
+    graph = job['submitted_prompt']
+    seconds = execution_seconds(history, graph)
+    messages = dict(history['status']['messages'])
+    return {
+        'case': name, 'workflow': workflow, 'seed': job['params']['seed'], 'gpu': stats['devices'][0]['name'],
+        'prompt_sha256': text_digest(graph['6']['inputs']['text']),
+        'negative_prompt_sha256': text_digest(graph['7']['inputs']['text']) if '7' in graph else None,
+        'gen_s': job['gen_seconds'], 'total_s': job.get('total_seconds'), 'comfy_s': seconds, 'rgb_sha256': digest,
+        'workflow_sha256': job['submitted_workflow_hash'],
+        'start_ms': messages['execution_start']['timestamp'],
+        'end_ms': messages['execution_success']['timestamp'],
+        'cached': messages['execution_cached']['nodes'],
+        'comfy_version': stats['system'].get('comfyui_version'),
+        'negative_branch': '7' in graph,
+        't4_kernel_node': any(n['class_type'] == MOSS_T4_NODE for n in graph.values()),
+    }
+
+
+async def run_queue(args, cases, make_params, runner, results, comfy, stats, refs):
+    """Submit every warm case at once and let the server's own scheduler run them."""
+    db = runner.db
+    db.save('settings', {'id': 'main', 'moss_t4_concurrency': args.concurrency})
+    # Drop outputs cached by an earlier run in this process, then load the weights again.
+    await comfy.request('POST', '/free', json={'unload_models': True, 'free_memory': True})
+    warm = await runner.submit(make_params(cases['cold']))
+    results.cases[warm['id']] = 'cold'
+    await runner._execute(warm)
+    if db.get('tasks', warm['id'])['status'] != 'completed':
+        raise RuntimeError('Warmup failed')
+    idents = {}
+    for name, case in cases.items():
+        if name != 'cold':
+            row = await runner.submit(make_params(case))
+            idents[row['id']] = results.cases[row['id']] = name
+    began = time.monotonic()
+    await runner.start()
+    try:
+        while (jobs := [db.get('tasks', i) for i in idents]) and not all(j.get('finished_at') for j in jobs):
+            if any(j['status'] in ('failed', 'cancelled') for j in jobs):
+                break
+            await asyncio.sleep(0.05)
+        wall = time.monotonic() - began
+    finally:
+        await runner.stop()
+    failed = {idents[j['id']]: j.get('error') for j in jobs if j['status'] != 'completed'}
+    if failed:
+        raise RuntimeError(f'Unfinished cases: {failed}')
+    records = [await measure(comfy, j, idents[j['id']], args.workflow, stats, results.digests[j['id']]) for j in jobs]
+    summary = {'concurrency': args.concurrency, **queue_stats(records, wall)}
+    if refs:
+        for record in records:
+            record['same_rgb'] = record['rgb_sha256'] == refs[record['case']]['rgb_sha256']
+        summary['same_rgb'] = sum(record['same_rgb'] for record in records)
+    with (args.output / 'timings.jsonl').open('w', encoding='utf-8') as f:
+        for record in records:
+            print(json.dumps(record, ensure_ascii=False), file=f)
+    (args.output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
+    print(json.dumps(summary), flush=True)
+    if refs and summary['same_rgb'] != len(records):
+        raise RuntimeError('Queued images differ from the reference pixels')
 
 
 async def benchmark(args, work):
@@ -104,53 +191,43 @@ async def benchmark(args, work):
     cases = json.loads(CASES.read_text(encoding='utf-8'))
     if args.anime_only:
         cases = {k: v for k, v in cases.items() if k in ANIME or k == 'cold'}
-    refs = reference_cases(args.reference, cases, args.seed_offset) if args.reference else {}
+    refs = reference_cases(args.reference, cases, args.seed_offset,
+                           args.workflow if args.concurrency else 'moss-sft') if args.reference else {}
     args.output.mkdir(parents=True, exist_ok=False)
-    times = {}
-    changed = []
-    for name, case in cases.items():
-        queue = await comfy.request('GET', '/queue')
-        if queue.get('queue_running') or queue.get('queue_pending'):
-            raise RuntimeError('Worker is busy. Run on a dedicated T4 with an empty queue.')
-        results.case = name
+
+    def make_params(case):
         params = dict(case, workflow_id=args.workflow, seed=case['seed'] + args.seed_offset,
                       width=832, height=1248, batch_size=1)
         if args.native:
             params['moss_t4_kernel'] = False
         if 'negative_prompt' not in graph['mapping']:
             params.pop('negative_prompt', None)
-        row = await runner.submit(params)
-        results.digest = None
+        return params
+
+    if args.concurrency:
+        await run_queue(args, cases, make_params, runner, results, comfy, stats, refs)
+        return
+    times = {}
+    changed = []
+    for name, case in cases.items():
+        queue = await comfy.request('GET', '/queue')
+        if queue.get('queue_running') or queue.get('queue_pending'):
+            raise RuntimeError('Worker is busy. Run on a dedicated T4 with an empty queue.')
+        row = await runner.submit(make_params(case))
+        results.cases[row['id']] = name
         print(f"{name} seed={row['params']['seed']}", flush=True)
         await runner._execute(row)
         job = db.get('tasks', row['id'])
-        if job['status'] != 'completed' or len(job['results']) != 1 or not results.digest:
+        if job['status'] != 'completed' or len(job['results']) != 1 or row['id'] not in results.digests:
             raise RuntimeError(f"Expected one completed image for {name}")
-        pid = job['prompt_id']
-        history = (await comfy.request('GET', '/history/' + pid))[pid]
-        seconds = execution_seconds(history, job['submitted_prompt'])
-        messages = dict(history['status']['messages'])
-        graph_inputs = job['submitted_prompt']
-        record = {
-            'case': name, 'workflow': args.workflow, 'seed': job['params']['seed'], 'gpu': device['name'],
-            'prompt_sha256': text_digest(graph_inputs['6']['inputs']['text']),
-            'negative_prompt_sha256': text_digest(graph_inputs['7']['inputs']['text']) if '7' in graph_inputs else None,
-            'gen_s': job['gen_seconds'], 'comfy_s': seconds, 'rgb_sha256': results.digest,
-            'workflow_sha256': job['submitted_workflow_hash'],
-            'start_ms': messages['execution_start']['timestamp'],
-            'end_ms': messages['execution_success']['timestamp'],
-            'cached': messages['execution_cached']['nodes'],
-            'comfy_version': stats['system'].get('comfyui_version'),
-            'negative_branch': 'negative_prompt' in graph['mapping'],
-            't4_kernel_node': any(n['class_type'] == MOSS_T4_NODE for n in graph_inputs.values()),
-        }
+        record = await measure(comfy, job, name, args.workflow, stats, results.digests[row['id']])
         if refs:
-            record['same_rgb'] = results.digest == refs[name]['rgb_sha256']
+            record['same_rgb'] = record['rgb_sha256'] == refs[name]['rgb_sha256']
             if not record['same_rgb']:
                 changed.append(name)
         with (args.output / 'timings.jsonl').open('a', encoding='utf-8') as f:
             print(json.dumps(record, ensure_ascii=False), file=f)
-        print(f"  gen_s={job['gen_seconds']} comfy_s={seconds}", flush=True)
+        print(f"  gen_s={job['gen_seconds']} comfy_s={record['comfy_s']}", flush=True)
         if name == 'cold' and args.workflow == 'moss-sft' and not args.native and not record['t4_kernel_node']:
             raise RuntimeError('The T4 optimization node is missing. Bootstrap the test worker with this revision.')
         if name != 'cold':
@@ -177,11 +254,16 @@ if __name__ == '__main__':
     parser.add_argument('--seed-offset', type=int, default=0, help='Use the same offset for both workflows')
     parser.add_argument('--anime-only', action='store_true', help='Warmup and five anime / manga prompts only')
     parser.add_argument('--native', action='store_true', help='Use the original 28-step kernel and polling interval')
-    parser.add_argument('--reference', type=Path, help='Compare with a moss-sft run, requiring equal RGB for 28 steps')
+    parser.add_argument('--reference', type=Path, help='Compare with a moss-sft run, requiring equal RGB for 28 steps. '
+                        'With --concurrency, compare with a moss-sft-4step run and require equal RGB')
+    parser.add_argument('--concurrency', type=int, choices=range(1, MOSS_T4_MAX_CONCURRENCY + 1),
+                        help='Queue every case at once with this many tasks in flight (moss-sft-4step only)')
     with tempfile.TemporaryDirectory() as path:
         args = parser.parse_args()
         if args.native and args.workflow != 'moss-sft':
             parser.error('--native requires --workflow moss-sft')
+        if args.concurrency and args.workflow != 'moss-sft-4step':
+            parser.error('--concurrency requires --workflow moss-sft-4step')
         if args.seed_offset < 0:
             parser.error('--seed-offset must be nonnegative')
         asyncio.run(benchmark(args, Path(path)))

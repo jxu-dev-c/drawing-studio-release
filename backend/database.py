@@ -144,7 +144,7 @@ _TASK_CARD_KEYS = (
     'id', 'owner_id', 'status', 'stage', 'progress', 'media_kind', 'error', 'error_details',
     'retryable', 'cancel_requested', 'cancel_error', 'worker_port', 'prompt_id',
     'instance_id', 'gpu', 'actual_gpu', 'current_node', 'node_type', 'node_label',
-    'execution_phase', 'sampling_step', 'total_steps', 'model_id', 'model_name',
+    'queued_on_gpu', 'execution_phase', 'sampling_step', 'total_steps', 'model_id', 'model_name',
     'filename', 'download_stage', 'downloaded_bytes', 'total_bytes',
     'download_progress', 'created_at', 'updated_at', 'started_at', 'finished_at',
     'sync_started_at', 'generating_started_at', 'archiving_started_at',

@@ -725,6 +725,7 @@ export function createInitialDemoState(baseUrl = '/') {
       theme: 'light',
       mode: 'temporary',
       comfy_workers: 1,
+      moss_t4_concurrency: 2,
       idle_minutes: 60,
       api_gpu_hours: 4,
       comfy_url: '',

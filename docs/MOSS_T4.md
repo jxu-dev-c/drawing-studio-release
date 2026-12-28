@@ -89,7 +89,30 @@
 python3 ops/download_models.py --workflow moss-sft-4step --mode auto --wait
 ```
 
-[四步工作流](../workflows/moss-sft-4step.json)仅在该模型副本上设置 FP16 计算，使用强度 1.0 的 ComfyUI 版 LoRA、Euler、BasicGuider 和固定的 `1.0, 0.91, 0.717, 0.024, 0.0` 噪声序列。只传正向提示词、种子、尺寸和张数即可。负向提示词、自选 LoRA、Shift 和与固定采样设置冲突的参数会报错。T4 实测为单张，批量、换模型与冷启动需要另行计时。
+[四步工作流](../workflows/moss-sft-4step.json)仅在该模型副本上设置 FP16 计算，使用强度 1.0 的 ComfyUI 版 LoRA、Euler、BasicGuider 和固定的 `1.0, 0.91, 0.717, 0.024, 0.0` 噪声序列。只传正向提示词、种子、尺寸和张数即可。负向提示词、自选 LoRA、Shift 和与固定采样设置冲突的参数会报错。以上数据为逐张提交。连续出图见下节，换模型与冷启动需要另行计时。
+
+## 两路并发
+
+测试日期为 2026-12-28。四步任务在 T4 上默认两路并发。前一张还在采样时，下一张已经排进同一个 ComfyUI，前一张解码保存后立即开始计算。采样仍逐张进行，每张图的计算过程不变。
+
+采样时 GPU 占用率一直在 100% 附近，但旧流程在两张图之间要等待完成通知、传回 PNG、归档和下一次提交，这段时间 GPU 空闲。
+
+同一张 T4，一次提交 11 个不同题材的 832 × 1248 任务，热机后计时。「改动前」运行的是改动前的后端代码。
+
+| 方式 | 总用时 | 平均每张 | 每分钟张数 | 两张之间的空闲中位数 | GPU 忙碌时间 | 峰值 MiB | 与逐张参考图 RGB 一致 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 改动前，逐张 | 174.47 秒 | 15.86 秒 | 3.78 | 4.74 秒 | 65.2% | 14511 | 11 / 11 |
+| 两路（默认） | 119.72 秒 | 10.88 秒 | 5.51 | 0.001 秒 | 100% | 14511 | 11 / 11 |
+| 三路 | 120.49 秒 | 10.95 秒 | 5.48 | 0.001 秒 | 100% | 14511 | 11 / 11 |
+
+- **吞吐为改动前的 1.46 倍。** 单张的计算时间没有缩短，只提交一张图时不会变快。
+- 改动前有两次间隔超过 10 秒，拉高了平均值。改用中位数估算，提升约为 1.4 倍。每种方式只跑了一轮，间隔长短还取决于工作台到 Colab 的网络。
+- 三路没有额外收益。两路已经让 GPU 不再空闲。
+- 一个任务用 `batch_size: 2` 同时计算两张，ComfyUI 用时 19.60 秒。单张为 9.31 秒，两次合计 18.62 秒。各测一次，提示词编码均命中缓存。同时计算没有提速。
+- 没有采用两个 ComfyUI 进程。单个进程的峰值已达 14.2 GiB，显存容不下两份模型，因此没有实测。ComfyUI 自带的 `--max-concurrent-workflows` 只在前一个任务等待异步节点时才启动下一个，这个工作流没有异步节点。
+- 真机上取消了正在计算的任务，排在后面的任务正常完成。取消排队中的任务也不影响其他任务。
+
+在「设置 → 运行与目录配置 → T4 四步并发数」可改为 1 到 3，对应 `/api/settings` 的 `moss_t4_concurrency`，下一个任务起生效，不需要重启 ComfyUI。只有实际显卡为 T4、工作流为 `moss-sft-4step` 且无后续精修的任务会并发。[逐图计时](../ops/benchmarks/moss-t4-parallel-2026-12-28.csv)包含三种方式各 11 条记录。
 
 ## 如何复测
 
@@ -99,6 +122,13 @@ python3 ops/download_models.py --workflow moss-sft-4step --mode auto --wait
 python -m ops.benchmark_moss --workflow moss-sft --native --output artifacts/t4/base
 python -m ops.benchmark_moss --workflow moss-sft --reference artifacts/t4/base --output artifacts/t4/optimized
 python -m ops.benchmark_moss --workflow moss-sft-4step --reference artifacts/t4/base --output artifacts/t4/fast
+```
+
+测并发吞吐时，一次提交全部题材，用项目自己的调度器执行。参考目录须为四步工作流的逐张结果，任何像素差异都会判定失败。
+
+```sh
+python -m ops.benchmark_moss --workflow moss-sft-4step --concurrency 1 --reference artifacts/t4/fast --output artifacts/t4/queue-1
+python -m ops.benchmark_moss --workflow moss-sft-4step --concurrency 2 --reference artifacts/t4/fast --output artifacts/t4/queue-2
 ```
 
 - 每轮第一张预热图都从统计中排除。比较冷启动时，每轮开始前单独重启测试实例的 ComfyUI 进程，保留虚拟机上的模型文件。同一进程切换工作流时，首张可能复用已加载的权重。
