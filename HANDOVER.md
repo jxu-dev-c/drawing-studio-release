@@ -215,6 +215,7 @@
 1. **MiniMax H3 视频**：
    - `width`、`height` 须为 **`32` 的正整数倍**（`32..16384`）。
    - 采样 `fps` 固定 **`24`**；`length`（`5..3600`）与 `duration_seconds` 自动向上对齐至 **`5 + 17k`**。
+   - [T4 定帧短片](./docs/H3_T4.md) 的 `h3_output_frames` 选 30 或 60，`length` 分别为 39 或 73，按保留的成片时长裁切音画。关键帧按成片编号。
    - `continue_frames`（路线 B 尾段续写）须满足 `17k + 5` 且严格小于本段总 `length`。
    - `ref_images` / `keyframes` 最多 **9 张**。
 2. **SeedVR2 视频精修（`video-seedvr2`）**：

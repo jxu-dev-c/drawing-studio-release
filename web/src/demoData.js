@@ -1,4 +1,5 @@
 import demoWorkflows from './demoWorkflows.json' with { type: 'json' };
+import h3T4 from '../../workflows/h3-fl2va-keyframes-t4-int8.json' with { type: 'json' };
 import mossFourStep from '../../workflows/moss-sft-4step.json' with { type: 'json' };
 
 const PALETTES = {
@@ -147,7 +148,7 @@ function makeGalleryItem({
 export function createInitialDemoState(baseUrl = '/') {
   const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
 
-  const workflows = structuredClone([...demoWorkflows.filter(w => w.id !== mossFourStep.id), mossFourStep]);
+  const workflows = structuredClone([...demoWorkflows.filter(w => ![mossFourStep.id, h3T4.id].includes(w.id)), mossFourStep, h3T4]);
 
   const models = [
     {

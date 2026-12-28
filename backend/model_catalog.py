@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .drive import KINDS, MODEL_EXT
-from .workflows import SEEDVR2_MODELS
+from .workflows import H3_T4_WORKFLOW, H3_UPSCALERS, SEEDVR2_MODELS
 
 DEFAULT_HF_ENDPOINT = 'https://huggingface.co'
 HF_MIRROR_ENDPOINT = 'https://hf-mirror.com'
@@ -388,7 +388,9 @@ def _build_catalog_models() -> list[dict]:
             'MiniMax H3',
             repo_id='Comfy-Org/MiniMax-H3',
             repo_path='diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors',
-            approx_gb=20.0,
+            revision='7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e',
+            sha256='e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a',
+            approx_gb=20.97,
             recommended=True,
             notes='首尾帧/续写视频音画底模 INT8 剪枝版（24G/40G/96G 友好）',
             tags=['h3', 'video', 'int8'],
@@ -442,7 +444,9 @@ def _build_catalog_models() -> list[dict]:
             'MiniMax H3',
             repo_id='Comfy-Org/MiniMax-H3',
             repo_path='text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
-            approx_gb=19.0,
+            revision='7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e',
+            sha256='35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6',
+            approx_gb=15.69,
             recommended=True,
             notes='MiniMax H3 全系列必需多模态文本编码器',
             tags=['h3', 'video', 'text_encoder'],
@@ -456,7 +460,9 @@ def _build_catalog_models() -> list[dict]:
             'MiniMax H3',
             repo_id='Comfy-Org/MiniMax-H3',
             repo_path='vae/minimax_h3_audio_vae_fp32.safetensors',
-            approx_gb=0.6,
+            revision='7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e',
+            sha256='8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48',
+            approx_gb=0.61,
             recommended=True,
             notes='MiniMax H3 音轨解码 VAE',
             tags=['h3', 'video', 'vae'],
@@ -484,7 +490,9 @@ def _build_catalog_models() -> list[dict]:
             'MiniMax H3',
             repo_id='Comfy-Org/MiniMax-H3',
             repo_path='vae/minimax_h3_video_vae_int8_convrot.safetensors',
-            approx_gb=0.5,
+            revision='7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e',
+            sha256='52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e',
+            approx_gb=2.81,
             notes='MiniMax H3 省显存视频 VAE（可替换无缝版 VAE）',
             tags=['h3', 'video', 'vae'],
         ),
@@ -497,7 +505,9 @@ def _build_catalog_models() -> list[dict]:
             'MiniMax H3',
             repo_id='lightx2v/Minimax-h3-Turbo',
             repo_path='minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors',
-            approx_gb=0.7,
+            revision='ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e',
+            sha256='2d8e2235c2f24c44507ab762f7b48e6f80dcd6cca3d304b9eb80212be2d93fd2',
+            approx_gb=2.12,
             recommended=True,
             notes='首尾帧/续写 8 步加速 Turbo LoRA',
             tags=['h3', 'video', 'lora'],
@@ -528,6 +538,32 @@ def _build_catalog_models() -> list[dict]:
             approx_gb=0.35,
             notes='H3 一致性精修 1.2× 潜空间放大权重',
             tags=['h3', 'video', 'upscale'],
+        ),
+        _entry(
+            'minimax-h3-pi15-2step',
+            'MiniMax H3 · pi-H3 1.5 两步 FL2VA',
+            'minimax_pi_h3_1_5_2step_fl2va_pruned_rank_64_fp16.safetensors',
+            'loras', 'video', 'MiniMax H3',
+            repo_id='Kijai/MiniMax-H3_comfy',
+            repo_path='loras/pi-H3/minimax_pi_h3_1_5_2step_fl2va_pruned_rank_64_fp16.safetensors',
+            revision='01187b7590c2b2d9a4317ad35570604b7f3e8267',
+            sha256='3dcc37087a1c28d4e6f5d90a50c65fcc413dbaff8d4395dfa0178935a406ba1e',
+            approx_gb=0.58, tags=['h3', 'video', 'lora'],
+            notes='只用于 FL2VA 两步蒸馏，不与 8 步 Turbo 叠加。',
+        ),
+        _entry(
+            'realesr-animevideov3', 'Real-ESRGAN AnimeVideo v3 · 动漫超分', H3_UPSCALERS['anime'],
+            'upscale_models', 'video', 'Real-ESRGAN', source_type='github',
+            url='https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth',
+            sha256='b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d',
+            approx_gb=0.003, tags=['h3', 'video', 'upscale', 'anime'],
+        ),
+        _entry(
+            'realesr-general-x4v3', 'Real-ESRGAN General x4 v3 · 真人超分', H3_UPSCALERS['live_action'],
+            'upscale_models', 'video', 'Real-ESRGAN', source_type='github',
+            url='https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth',
+            sha256='8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292',
+            approx_gb=0.005, tags=['h3', 'video', 'upscale'],
         ),
         _entry(
             'rife49',
@@ -748,6 +784,17 @@ MODEL_PACKS = [
         'model_ids': ['krea2-turbo-fp8', 'qwen3vl-4b-fp8-scaled', 'qwen-image-vae', 'moss-image-base-bf16', 'qwen3.5-9b-int8-convrot', 'flux2-vae'],
     },
     {
+        'id': 'h3-t4',
+        'name': 'MiniMax H3 T4 · 两步关键帧与高清导出',
+        'category': 'video',
+        'description': 'FL2VA INT8、两步适配器、音视频 VAE 与动漫和真人两套超分模型。',
+        'model_ids': [
+            'minimax-h3-fl2va-int8', 'qwen3vl-32b-minimax-h3-awq', 'minimax-h3-audio-vae',
+            'minimax-h3-video-vae-int8', 'minimax-h3-pi15-2step',
+            'realesr-animevideov3', 'realesr-general-x4v3',
+        ],
+    },
+    {
         'id': 'h3-int8',
         'name': 'MiniMax H3 INT8 音画视频套装',
         'category': 'video',
@@ -882,6 +929,9 @@ def resolve_workflow_downloads(workflow_record: dict, installed_models: list[dic
     manual: list[dict] = []
 
     nodes = wf.values() if 'nodes' not in wf else []
+    if (workflow_record or {}).get('id') == H3_T4_WORKFLOW:
+        # Export nodes are added at submission time. Include both style choices in the setup.
+        nodes = [*nodes, {'inputs': H3_UPSCALERS}]
     for node in nodes:
         if not isinstance(node, dict):
             continue
@@ -952,6 +1002,8 @@ def _infer_kind_from_filename_or_path(path_str: str) -> str:
         return 'text_encoders'
     if 'seedvr2' in low:
         return 'seedvr2'
+    if 'realesr-' in low:
+        return 'upscale_models'
     if 'rife' in low:
         return 'vfi_models'
     if 'upscal' in low:

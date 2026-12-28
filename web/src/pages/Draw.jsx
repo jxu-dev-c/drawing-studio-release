@@ -55,9 +55,10 @@ import {
   applyMossPresetToParams,
 } from '../promptBatchParams';
 import {
-  h3Mode, videoPayload, videoTiming, videoResolutions, videoDurations,
+  h3Mode, videoPayload, videoTiming, videoResolutions, t4VideoResolutions, videoDurations,
   videoOrientation, h3References, h3Keyframes, computeKeyframeIndices,
   continueFrameOptions, moveReference, frameInterpOptions, parseFrameInterp,
+  H3_T4_WORKFLOW, h3ExportModels, h3ExportSize, h3ShortClip,
   videoCrfOptions, seedvr2ResolutionOptions, seedvr2BatchOptions, seedvr2ColorOptions,
 } from '../h3Video';
 import { setLoraStrength, removeLora } from '../loraSelection';
@@ -100,8 +101,12 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
     setDownloadingMissing(true);
     setError('');
     try {
+      // The complete T4 pack offers both upscalers. From Draw, fetch only what this clip needs.
+      const requested = isH3T4
+        ? { catalog_ids: currentDepCheck.unindexed.map(item => item.filename) }
+        : { workflow_id: wfId, ...(isH3Video ? { catalog_ids: h3ExportModels(p).map(([file]) => file) } : {}) };
       const res = await post('/api/models/downloads', {
-        workflow_id: wfId,
+        ...requested,
         mode: 'auto',
         also_cache_gpu: true,
       });
@@ -154,10 +159,12 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
 
   const selectedWorkflow = workflows.find(w => w.id === (p.workflow || p.workflow_id));
   const isMoss4Step = selectedWorkflow?.id === 'moss-sft-4step';
-  const tab = isMoss4Step ? 'prompt' : promptTab;
   const hasCustomWorkflow = !!selectedWorkflow?.workflow;
   const videoMode = h3Mode(selectedWorkflow);
   const isH3Video = !!videoMode;
+  const tab = isMoss4Step || isH3Video ? 'prompt' : promptTab;
+  const isH3T4 = selectedWorkflow?.id === H3_T4_WORKFLOW;
+  const fixedSampling = isMoss4Step || isH3T4;
   const isVideoRefine = p.mode === 'video_seedvr2' || (p.workflow || p.workflow_id) === 'video-seedvr2';
   const isImageSeedvr2 = !isVideoRefine && (p.mode === 'seedvr2' || (p.workflow || p.workflow_id) === 'seedvr2');
   const isAnySeedvr2 = isVideoRefine || isImageSeedvr2;
@@ -171,11 +178,15 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
   );
 
   const timing = isH3Video ? videoPayload(p, selectedWorkflow) : null;
+  const exportSize = isH3Video ? h3ExportSize(timing).join('×') : '';
+  const outputFrames = timing?.h3_output_frames;
+  const timelineLength = outputFrames || timing?.length || 124;
+  const nativeSizes = isH3T4 ? t4VideoResolutions : videoResolutions;
   const refs = videoMode === 'ref' ? h3References(p) : [];
   const kfs = (videoMode === 'keyframes' || videoMode === 'continue') ? h3Keyframes(p, videoMode === 'continue') : [];
   const kfIndices =
     (videoMode === 'keyframes' || videoMode === 'continue') && timing
-      ? computeKeyframeIndices(kfs.length, timing.length, {
+      ? computeKeyframeIndices(kfs.length, timelineLength, {
           continueMode: videoMode === 'continue',
           continueFrames: Number(p.continue_frames) || 5,
           customFrames: Array.isArray(p.keyframe_frames) && p.keyframe_frames.length === kfs.length ? p.keyframe_frames : null,
@@ -202,7 +213,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
       setParams(o => {
         const next = { ...defaultParams, ...detachMossFourStep(o), project: o.project || '', workflow: '', workflow_id: '' };
         if (next.mode === 'custom') next.mode = 'txt2img';
-        for (const key of ['duration_seconds', 'length', 'fps', 'actual_duration_seconds', 'ref_images', 'keyframes', 'keyframe_frames', 'source_video', 'source_video_id', 'continue_frames', 'frame_interp', 'output_fps']) {
+        for (const key of ['duration_seconds', 'length', 'fps', 'actual_duration_seconds', 'ref_images', 'keyframes', 'keyframe_frames', 'source_video', 'source_video_id', 'continue_frames', 'frame_interp', 'output_fps', 'h3_output_frames', 'h3_output_resolution', 'h3_style']) {
           delete next[key];
         }
         if (baseModels.length && !baseModels.some(m => m.id === next.model || m.filename === next.model || m.name === next.model)) {
@@ -224,6 +235,18 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
       if (epoch !== workflowEpoch.current) return;
       const wp = workflowParams(w, models);
       wp.project = p.project || '';
+      if (videoMode === 'keyframes' && h3Mode(w) === 'keyframes' && (isH3T4 || w.id === H3_T4_WORKFLOW)) {
+        Object.assign(wp, { keyframes: kfs, prompt: p.prompt, seed: p.seed, video_crf: p.video_crf });
+        if (outputFrames) {
+          delete wp.duration_seconds;
+          Object.assign(wp, h3ShortClip(wp, outputFrames), {
+            h3_output_resolution: p.h3_output_resolution, h3_style: p.h3_style,
+            keyframe_frames: p.keyframe_frames,
+          });
+          if (w.id === 'h3-fl2va-keyframes-8step-int8') wp.video_vae = p.video_vae;
+        }
+        if (p.width > p.height && wp.width < wp.height) [wp.width, wp.height] = [wp.height, wp.width];
+      }
       if (w.id !== 'moss-sft-4step' && (w.id.includes('moss') || JSON.stringify(w).includes('moss_image'))) {
         if (!w.mapping?.sampler && (!wp.sampler || wp.sampler === defaultParams.sampler)) {
           wp.sampler = w.id.includes('sft') ? 'er_sde' : 'euler';
@@ -487,14 +510,22 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
 
   const setKeyframeFrame = (index, raw) => {
     setParams(old => {
-      const len = timing?.length || 124;
+      const len = timelineLength;
       const base = Array.isArray(old.keyframe_frames) && old.keyframe_frames.length === kfs.length ? [...old.keyframe_frames] : Array(kfs.length).fill(null);
       base[index] = raw === '' ? null : Math.max(videoMode === 'continue' ? (Number(old.continue_frames) || 5) : 0, Math.min(len - 1, Number(raw)));
       return { ...old, keyframe_frames: base };
     });
   };
 
-  const setDuration = seconds => setParams(o => ({ ...o, duration_seconds: seconds, ...videoTiming(seconds) }));
+  const setDuration = value => setParams(o => {
+    if (value.endsWith('f')) return h3ShortClip({ ...o, keyframe_frames: undefined }, Number(value.slice(0, -1)));
+    const seconds = Number(value);
+    const next = { ...o, duration_seconds: seconds, ...videoTiming(seconds) };
+    if (o.h3_output_frames) {
+      for (const key of ['h3_output_frames', 'h3_output_resolution', 'h3_style', 'keyframe_frames']) delete next[key];
+    }
+    return next;
+  });
   const setVideoSize = (w, h) => setParams(o => ({ ...o, width: w, height: h }));
 
   const loraNodes = hasCustomWorkflow ? Object.values(selectedWorkflow.workflow || {}).filter(n => ['LoraLoader', 'LoraLoaderModelOnly'].includes(n.class_type)) : [];
@@ -507,7 +538,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
   const currentModel = models.find(m => m.id === p.model || m.filename === p.model || m.name === p.model || m.comfy_name === p.model);
 
   const builtinModelRefs = hasCustomWorkflow
-    ? Object.values(selectedWorkflow.workflow || {}).flatMap(n => {
+    ? Object.entries(selectedWorkflow.workflow || {}).flatMap(([nodeId, n]) => {
         const i = n?.inputs || {};
         const cls = String(n?.class_type || '');
         const items = [];
@@ -527,11 +558,12 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
         }
         for (const [k, role] of fields) {
           if (typeof i[k] === 'string' && i[k]) {
-            const matched = models.find(m => [m.id, m.name, m.filename, m.comfy_name].includes(i[k]));
+            const filename = (selectedWorkflow.mapping?.video_vae === `${nodeId}.${k}` && p.video_vae) || i[k];
+            const matched = models.find(m => [m.id, m.name, m.filename, m.comfy_name].includes(filename));
             items.push({
               role,
-              name: cleanModelName(matched?.name || i[k]),
-              filename: i[k],
+              name: cleanModelName(matched?.name || filename),
+              filename,
               indexed: Boolean(matched),
               ready: matched ? taskStage(matched) === 'ready' : false,
             });
@@ -540,6 +572,13 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
         return items;
       })
     : [];
+  if (isH3Video) {
+    for (const [filename, role] of h3ExportModels(timing)) {
+      const matched = models.find(m => [m.filename, m.comfy_name].includes(filename));
+      builtinModelRefs.push({ role, filename, name: cleanModelName(matched?.name || filename),
+        indexed: Boolean(matched), ready: Boolean(matched && taskStage(matched) === 'ready') });
+    }
+  }
   const unindexedBuiltinModels = builtinModelRefs.filter(r => !r.indexed);
   const currentDepCheck = collectMissingWorkflowModels(selectedWorkflow, p, models);
 
@@ -621,7 +660,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
       : isImageSeedvr2
         ? `开始单图精修（→ ${p.resolution || 2560}px · ${shortSeedVR2ModelName(p.dit_model)}）`
         : isH3Video
-          ? `生成 1 段视频（${(timing?.actual_duration_seconds ?? 5).toFixed(1)}s · ${p.width}×${p.height}）`
+          ? `生成 1 段视频（${outputFrames ? outputFrames + ' 帧' : timing.actual_duration_seconds.toFixed(1) + 's'} · ${exportSize} · ${timing.output_fps || 24} fps）`
           : `生成（${p.n || 1} 张）`;
 
   return (
@@ -764,6 +803,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                 <div className="chips">
                   {[
                     ['fast8', '8步极速'],
+                    ['t4', 'T4 两步'],
                     ['hq20', '20步高质'],
                     ['refine8', '8步+1.2×精修'],
                   ].map(([tKey, label]) => {
@@ -885,7 +925,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                   <span className="truncate" title={currentModel?.name || p.model}>
                     {frozenGraph ? '工作流绑定模型' : cleanModelName(currentModel?.name || p.model) || '选择基础模型'}
                   </span>
-                  <span className="lora-count">{isMoss4Step ? '固定蒸馏 LoRA' : `LoRA × ${activeLoras.length}`}</span>
+                  <span className="lora-count">{fixedSampling ? '固定蒸馏 LoRA' : `LoRA × ${activeLoras.length}`}</span>
                 </span>
               }
               memory="draw-model"
@@ -963,7 +1003,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                 </button>
               )}
 
-              {!isMoss4Step && <Button disabled={frozenLora} onClick={() => setLoraOpen(true)}>
+              {!fixedSampling && <Button disabled={frozenLora} onClick={() => setLoraOpen(true)}>
                 <Plus size={15} />
                 {frozenLora ? '当前工作流不含 LoRA 节点' : '选择 / 管理 LoRA'}
               </Button>}
@@ -1144,7 +1184,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
               mode={videoMode}
               items={kfs}
               indices={kfIndices}
-              totalLength={timing?.length || 124}
+              totalLength={timelineLength}
               continueFrames={Number(p.continue_frames) || 5}
               customFrames={p.keyframe_frames}
               uploading={!!uploading}
@@ -1169,7 +1209,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                       坐标排版
                     </Button>
                   )}
-                  {!isMoss4Step && <IconButton icon={FileText} label="识别文本正负提示词" onClick={() => setParserOpen(true)} />}
+                  {!fixedSampling && <IconButton icon={FileText} label="识别文本正负提示词" onClick={() => setParserOpen(true)} />}
                   <IconButton icon={Clock} label="提示词历史" onClick={() => setShowHistory(!showHistory)} />
                 </div>
               }
@@ -1344,21 +1384,24 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
             >
               {isH3Video && (
                 <>
-                  <Field label="视频分辨率">
+                  {isH3T4 && <p className="muted small">建议在机器页为 T4 打开高内存。短片适合单个动作，请检查表情、手部和运动连贯性。</p>}
+                  <Field label="原生分辨率">
                     <select
                       aria-label="视频分辨率"
-                      value={!customSize && (videoResolutions.find(([, w, h]) => Math.min(p.width, p.height) === h && Math.max(p.width, p.height) === w)?.[0] || 'custom')}
+                      value={!customSize && (nativeSizes.find(([, w, h]) => Math.min(p.width, p.height) === h && Math.max(p.width, p.height) === w)?.[0] || 'custom')}
                       onChange={e => {
                         setCustomSize(e.target.value === 'custom');
                         if (e.target.value === 'custom') requestAnimationFrame(() => document.querySelector('[data-video-width] input')?.focus());
-                        const row = videoResolutions.find(([name]) => name === e.target.value);
+                        const row = nativeSizes.find(([name]) => name === e.target.value);
                         if (row) {
                           const [, w, h] = row;
                           setVideoSize(p.width < p.height ? h : w, p.width < p.height ? w : h);
                         }
                       }}
                     >
-                      {videoResolutions.map(([name, w, h]) => <option key={name} value={name}>{name} · {w} × {h}</option>)}
+                      {nativeSizes.map(([name, w, h]) => (
+                        <option key={name} value={name}>{name} · {p.width < p.height ? `${h} × ${w}` : `${w} × ${h}`}</option>
+                      ))}
                       <option value="custom">自定义尺寸</option>
                     </select>
                   </Field>
@@ -1430,47 +1473,70 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
               {isH3Video && (
                 <div data-video-controls className="stack" style={{ gap: '10px', marginBottom: '12px' }}>
                   <div className="grid-two">
-                    <Field label="视频时长">
-                      <select aria-label="视频时长" value={p.duration_seconds ?? 'original'} onChange={e => setDuration(Number(e.target.value))}>
-                        {!videoDurations.includes(p.duration_seconds) && <option value={p.duration_seconds ?? 'original'}>原工作流 · {timing.length} 帧</option>}
-                        {videoDurations.map(s => <option key={s} value={s}>{s} 秒</option>)}
-                      </select>
-                    </Field>
-                    <Field label="RIFE 补帧">
+                    <Field label={isH3T4 ? '成片总帧数' : '视频时长'}>
                       <select
-                        aria-label="补帧"
-                        value={parseFrameInterp(p.frame_interp) || 'off'}
-                        onChange={e => {
-                          const v = parseFrameInterp(e.target.value);
-                          setParams(o => {
-                            const next = { ...o };
-                            if (v) { next.frame_interp = v; next.output_fps = v; }
-                            else { delete next.frame_interp; delete next.output_fps; }
-                            return next;
-                          });
-                        }}
+                        aria-label={isH3T4 ? '成片总帧数' : '视频时长'}
+                        value={outputFrames ? `${outputFrames}f` : (p.duration_seconds ?? 'original')}
+                        onChange={e => setDuration(e.target.value)}
                       >
-                        {frameInterpOptions.map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+                        {(isH3T4 || selectedWorkflow.id === 'h3-fl2va-keyframes-8step-int8' || outputFrames) && <>
+                          <option value="30f">30 帧 · 1.25 秒</option>
+                          <option value="60f">60 帧 · 2.50 秒</option>
+                        </>}
+                        {!isH3T4 && <>
+                          {!outputFrames && !videoDurations.includes(p.duration_seconds) && <option value={p.duration_seconds ?? 'original'}>原工作流 · {timing.length} 帧</option>}
+                          {videoDurations.map(s => <option key={s} value={s}>{s} 秒</option>)}
+                        </>}
                       </select>
                     </Field>
+                    {outputFrames ? (
+                      <Field label="成片分辨率">
+                        <select aria-label="成片分辨率" value={timing.h3_output_resolution} onChange={e => set('h3_output_resolution', Number(e.target.value))}>
+                          <option value={0}>原尺寸 · 不超分</option>
+                          <option value={1080}>超分至 1080p</option>
+                          <option value={2160}>超分至 4K · 2160p</option>
+                        </select>
+                      </Field>
+                    ) : (
+                      <Field label="RIFE 补帧">
+                        <select aria-label="补帧" value={parseFrameInterp(p.frame_interp) || 'off'}
+                          onChange={e => {
+                            const v = parseFrameInterp(e.target.value);
+                            setParams(o => ({ ...o, frame_interp: v || 'off', output_fps: v || 24 }));
+                          }}>
+                          {frameInterpOptions.map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+                        </select>
+                      </Field>
+                    )}
                   </div>
+                  {outputFrames && !timing.h3_output_resolution && (
+                    <p className="muted small">先看原片，挑好后可在图库用「SeedVR2 视频精修」单独超分。精修会保留比例，标准宽屏或竖屏建议选择 16∶9 原生画布。</p>
+                  )}
+                  {!!timing.h3_output_resolution && (
+                    <Field label="Real-ESRGAN 超分">
+                      <select aria-label="超分类型" value={timing.h3_style} onChange={e => set('h3_style', e.target.value)}>
+                        <option value="anime">二次元 · 动漫</option>
+                        <option value="live_action">真人 · 影视</option>
+                      </select>
+                    </Field>
+                  )}
                   <Field label="导出画质">
                     <select aria-label="导出画质" value={p.video_crf ?? 15} onChange={e => set('video_crf', Number(e.target.value))}>
                       {videoCrfOptions.map(([v, n]) => <option key={v} value={v}>{n}</option>)}
                     </select>
                   </Field>
                   <p className="muted small" data-video-timing>
-                    {timing.length} 帧 · 24 fps 生成{parseFrameInterp(p.frame_interp) ? ` · 补帧 ${parseFrameInterp(p.frame_interp)} fps` : ''} · 实际 {timing.actual_duration_seconds.toFixed(2)} 秒
+                    {outputFrames ? `${p.width}×${p.height} 生成 ${timing.length} 帧，保留前 ${outputFrames} 帧` : `${timing.length} 帧 · 24 fps 生成`} → {timing.h3_output_resolution ? '超分至 ' : ''}{exportSize} · {timing.output_fps || 24} fps · 实际 {timing.actual_duration_seconds.toFixed(2)} 秒
                   </p>
                 </div>
               )}
 
               <div className="grid-two">
                 <span data-video-width>
-                  <NumberField label="宽度" value={p.width} min={isH3Video ? 32 : undefined} max={isH3Video ? 16384 : undefined} step={isH3Video ? 32 : undefined} onChange={v => set('width', v)} />
+                  <NumberField label={outputFrames ? '原生宽度' : '宽度'} value={p.width} min={isH3Video ? 32 : undefined} max={isH3Video ? 16384 : undefined} step={isH3Video ? 32 : undefined} onChange={v => set('width', v)} />
                 </span>
-                <NumberField label="高度" value={p.height} min={isH3Video ? 32 : undefined} max={isH3Video ? 16384 : undefined} step={isH3Video ? 32 : undefined} onChange={v => set('height', v)} />
-                {!isMoss4Step && <NumberField label="采样步数 Steps" value={p.steps} onChange={v => set('steps', v)} />}
+                <NumberField label={outputFrames ? '原生高度' : '高度'} value={p.height} min={isH3Video ? 32 : undefined} max={isH3Video ? 16384 : undefined} step={isH3Video ? 32 : undefined} onChange={v => set('height', v)} />
+                {!fixedSampling && <NumberField label="采样步数 Steps" value={p.steps} onChange={v => set('steps', v)} />}
                 {!isH3Video && !isMoss4Step && <NumberField label="引导系数 CFG" value={p.cfg} onChange={v => set('cfg', v)} />}
                 {!isH3Video && hasAuraFlowShift && (
                   <NumberField
@@ -1492,12 +1558,12 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                     <IconButton icon={Shuffle} label="随机种子" onClick={() => set('seed', -1)} />
                   </div>
                 </Field>
-                {!isMoss4Step && <Field label="采样器 Sampler">
+                {!fixedSampling && <Field label="采样器 Sampler">
                   <select aria-label="采样器 Sampler" value={p.sampler || 'euler'} onChange={e => set('sampler', e.target.value)}>
                     {samplerChoices.map(v => <option key={v} value={v}>{v}</option>)}
                   </select>
                 </Field>}
-                {!isMoss4Step && <Field label="调度器 Scheduler">
+                {!fixedSampling && <Field label="调度器 Scheduler">
                   <select aria-label="调度器 Scheduler" value={p.scheduler || 'normal'} onChange={e => set('scheduler', e.target.value)}>
                     {schedulerChoices.map(v => <option key={v} value={v}>{v}</option>)}
                   </select>

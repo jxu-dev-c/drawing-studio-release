@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from contextlib import nullcontext
 from datetime import datetime
 import inspect
 import hashlib
@@ -42,7 +43,7 @@ from urllib.parse import urlencode
 
 from .database import task_summary, slim_task_result
 from .runtime import AdapterError
-from .workflows import WorkflowError, now, adapt_seedvr2, adapt_save_video, MODEL_LOADERS, combo_choices
+from .workflows import WorkflowError, now, adapt_seedvr2, adapt_save_video, MODEL_LOADERS, combo_choices, H3_T4_WORKFLOW
 from .gallery import normalize_project_name, record_project
 from .media import run_video
 from .public_api import MAX_IMAGES
@@ -288,11 +289,14 @@ class Tasks:
         defaults = copy.deepcopy(config.get("generation_defaults", {}))
         defaults.update((selected or {}).get("defaults", {}))
         target_workflow = p.get("workflow") or p.get("workflow_id") or defaults.get("workflow_id")
-        if target_workflow == "moss-sft-4step":
-            # A model's 28-step defaults do not apply to the distilled graph.
+        if target_workflow in ("moss-sft-4step", H3_T4_WORKFLOW):
+            # General sampling defaults do not apply to the distilled graphs.
             # Explicit request parameters still go through workflow validation.
             for field in ("steps", "cfg", "sampler", "sampler_name", "scheduler", "shift",
                           "denoise", "negative_prompt", "loras"):
+                defaults.pop(field, None)
+        if target_workflow == H3_T4_WORKFLOW:
+            for field in ("width", "height", "size", "fps", "output_fps", "duration_seconds", "frame_interp", "length"):
                 defaults.pop(field, None)
         defaults.update(p)
         if not defaults.get("vae") and (selected or {}).get("default_vae"):
@@ -951,13 +955,18 @@ class Tasks:
         await self._apply_execution_events(ident, events)
 
     async def _execute(self, row, port=8188):
-        try: await self._execute_subscribed(row, port=port)
-        finally:
-            if hasattr(self.comfy, 'close_execution'):
-                try:
-                    await self.comfy.close_execution(row['id'])
-                except Exception:
-                    log.warning('Task execution subscription cleanup failed; reader lease will expire')
+        params = row.get('params') or {}
+        reuse = (params.get('workflow_id') or params.get('workflow')) == H3_T4_WORKFLOW
+        channel = getattr(self.runtime, 'task_channel', None) if reuse else None
+        async with channel() if channel else nullcontext():
+            try:
+                await self._execute_subscribed(row, port=port)
+            finally:
+                if hasattr(self.comfy, 'close_execution'):
+                    try:
+                        await self.comfy.close_execution(row['id'])
+                    except Exception:
+                        log.warning('Task execution subscription cleanup failed; reader lease will expire')
 
     @staticmethod
     def _needs_gpu_free(row):
@@ -1009,6 +1018,9 @@ class Tasks:
                 info, from_cache = await self._get_object_info(instance, port, needed_classes, force=True)
                 missing = sorted(required - set(info))
             if missing:
+                if "DrawingStudioH3Video" in missing:
+                    raise WorkflowError("当前 GPU 缺少内置 H3 定帧导出节点，请在更新工作台后到机器页重启 ComfyUI",
+                                        details={"missing_nodes": missing})
                 raise WorkflowError("ComfyUI 缺少节点: " + ", ".join(missing) + "；请安装对应扩展或导入兼容的 API 工作流", details={"missing_nodes": missing})
 
             missing_models = self._missing_models(row, info)

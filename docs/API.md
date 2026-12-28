@@ -43,6 +43,29 @@ curl -sSo result.png "DOWNLOAD_URL"
 - 使用素材时，先以表单字段 `file` 上传到 `POST /api/uploads`，再把返回的 `path` 作为 `input_image` 提交，并设置 `"mode": "img2img"`。单次上传不超过 100 MB。
 - `POST /api/tasks/TASK_ID/cancel` 取消任务。
 
+### MiniMax H3 定帧短片
+
+先上传首帧。将返回的 `path` 放进下面的 `keyframes`，请求 `POST /api/tasks`。下载结果时保存为 MP4。
+
+```json
+{
+  "workflow_id": "h3-fl2va-keyframes-t4-int8",
+  "mode": "img2img",
+  "keyframes": ["YOUR_UPLOAD_PATH"],
+  "prompt": "One continuous anime shot. The astronomer blinks and looks up. A breeze lifts her hair.",
+  "seed": 713092,
+  "h3_output_frames": 30,
+  "h3_output_resolution": 1080,
+  "h3_style": "anime"
+}
+```
+
+- `h3_output_frames` 表示整段总帧数，取 30 或 60。固定 24 fps，时长分别为 1.25 和 2.5 秒。省略 `duration_seconds` 和 `frame_interp`。响应的 `length` 是模型内部长度 39 或 73。
+- `keyframe_frames` 使用导出时间轴从零编号，最后一帧可以填 `-1`。未传时自动分布。
+- `width` 和 `height` 指原生画布，各为 32 的倍数。`h3_output_resolution` 选 1080、2160 或 0（原尺寸）。`h3_style` 选 `anime` 或 `live_action`。
+- 先试片时传 `"h3_output_resolution": 0`，无需超分模型。要单独精修，另提交 `{"workflow_id":"video-seedvr2","source_video_id":"原片图库 ID","resolution":1080}`，并按机器配置指定 SeedVR2 参数。
+- T4 档使用固定采样设置。原 `h3-fl2va-keyframes-8step-int8` 也支持显式指定总帧数。旧任务省略该字段时仍按原规则对齐时长和补帧。参见 [安装与实测](H3_T4.md)。
+
 ## OpenAI 兼容接口
 
 ```python

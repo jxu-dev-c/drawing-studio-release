@@ -12,12 +12,14 @@ import re
 import struct
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
 import httpx
 from websockets.asyncio.client import connect
+from websockets.protocol import State
 
 ROOT = Path(os.environ.get('DRAWING_ROOT', str(Path(__file__).resolve().parent.parent)))
 TUNNEL = 'https://colab.research.google.com'
@@ -214,6 +216,10 @@ class AdapterError(RuntimeError):
     pass
 
 
+class JupyterConnectionError(AdapterError):
+    """A cell may have run even though its response did not arrive."""
+
+
 class TunnelRequestError(AdapterError):
     def __init__(self, message: str, *, status_code: int | None = None, payload=None, kind: str = 'unknown'):
         super().__init__(message)
@@ -400,6 +406,44 @@ class OAuth:
                 raise TunnelRequestError(f'{self.purpose}授权服务器连接失败', kind='network') from None
 
 
+def _bundled_nodes(gpu):
+    paths = {'studio_h3_video': ROOT / 'colab' / 'h3_video.py'}
+    if gpu == 'T4':
+        paths['studio_moss_t4'] = ROOT / 'colab' / 'moss_t4.py'
+    return {key: path.read_text(encoding='utf-8') for key, path in paths.items() if path.is_file()}
+
+
+class _TaskChannel:
+    """One Jupyter connection for a job's serialized requests. Never replay a sent cell."""
+
+    def __init__(self):
+        self.session_id = uuid.uuid4().hex
+        self.socket = self.url = None
+
+    async def close(self):
+        ws = self.socket
+        self.socket = self.url = None
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                log.debug('Jupyter socket closed during cleanup')
+
+    @asynccontextmanager
+    async def connection(self, url, headers):
+        # URL includes the kernel id, proxy URL, token and session id.
+        if self.socket is None or self.url != url or self.socket.state != State.OPEN:
+            await self.close()
+            self.socket = await connect(url, additional_headers=headers, open_timeout=15,
+                                        close_timeout=2, max_size=None)
+            self.url = url
+        try:
+            yield self.socket
+        except BaseException:
+            await self.close()
+            raise
+
+
 class Runtime:
     def __init__(
         self,
@@ -426,6 +470,7 @@ class Runtime:
             raise AdapterError('runtime.json损坏；请保留原文件并人工核对Colab实例，禁止自动新申请') from None
         self.lifecycle_lock = asyncio.Lock()
         self.kernel_lock = asyncio.Lock()
+        self._task_channels = {}
         self.last_activity = float(self.handle.get('last_activity') or self.handle.get('ready_at') or time.time())
         self._status_checked = 0.0
         self._health_checked = 0.0
@@ -893,12 +938,10 @@ class Runtime:
                     )
                 await self._event('bootstrapping', '运行时已分配，安装完整ComfyUI')
                 code = (ROOT / 'colab' / 'bootstrap.py').read_text(encoding='utf-8')
-                config = {'cpu': target_gpu == 'CPU', 'comfy_ref': self.settings().get('comfy_ref', 'master'),
+                config = {'gpu': target_gpu, 'cpu': target_gpu == 'CPU', 'comfy_ref': self.settings().get('comfy_ref', 'master'),
                           'custom_nodes': self.settings().get('custom_nodes', []),
                           'comfy_workers': int(self.settings().get('comfy_workers', 1))}
-                moss_node = ROOT / 'colab' / 'moss_t4.py'
-                if target_gpu == 'T4' and moss_node.is_file():
-                    config['studio_moss_t4'] = moss_node.read_text(encoding='utf-8')
+                config.update(_bundled_nodes(target_gpu))
                 result = await self.execute(code + '\nbootstrap(' + repr(config) + ')', timeout=1800)
                 if result.get('executionError'):
                     raise AdapterError('ComfyUI初始化失败，请检查启动日志')
@@ -1189,6 +1232,20 @@ class Runtime:
             raise AdapterError('无效Jupyter帧范围')
         return json.loads(raw[offsets[0]:offsets[1] if count > 1 else len(raw)])
 
+    @asynccontextmanager
+    async def task_channel(self):
+        """Keep a single job's polling and chunk downloads on the same connection."""
+        owner = asyncio.current_task()
+        if owner in self._task_channels:
+            yield
+            return
+        self._task_channels[owner] = channel = _TaskChannel()
+        try:
+            yield
+        finally:
+            del self._task_channels[owner]
+            await channel.close()
+
     async def execute(self, code, timeout=120, *, activity=True, interrupt_on_timeout=True):
         async with self.kernel_lock:
             if activity:
@@ -1229,7 +1286,9 @@ class Runtime:
                 if not used_cached_kernel:
                     kernel = await _discover_kernel(kernel)
 
-                session, msgid = uuid.uuid4().hex, uuid.uuid4().hex
+                channel = self._task_channels.get(asyncio.current_task())
+                session = channel.session_id if channel else uuid.uuid4().hex
+                msgid = uuid.uuid4().hex
                 message = {'header': {'msg_id': msgid, 'session': session, 'username': 'drawing-studio',
                     'date': datetime.now(timezone.utc).isoformat(), 'msg_type': 'execute_request', 'version': '5.3'},
                     'parent_header': {}, 'metadata': {}, 'channel': 'shell',
@@ -1243,7 +1302,10 @@ class Runtime:
 
                 async def _run_ws(kid):
                     nonlocal error, reply, idle, sent
-                    async with connect(_ws_url(kid), additional_headers=headers, open_timeout=30, max_size=None) as ws:
+                    target = _ws_url(kid)
+                    connection = (channel.connection(target, headers) if channel else
+                                  connect(target, additional_headers=headers, open_timeout=30, max_size=None))
+                    async with connection as ws:
                         self._kernel_verified_id = kid
                         self._kernel_verified_at = time.monotonic()
                         sent = True
@@ -1284,7 +1346,7 @@ class Runtime:
                 if not (reply and idle):
                     self._kernel_verified_id = None
                     self._kernel_verified_at = 0.0
-                    raise AdapterError('Jupyter连接提前关闭，执行结果未知')
+                    raise JupyterConnectionError('Jupyter连接提前关闭，执行结果未知')
                 return {'stdout': ''.join(stdout), 'stderr': ''.join(stderr), 'executionError': error}
             except (TimeoutError, asyncio.CancelledError) as exc:
                 self._kernel_verified_id = None
@@ -1299,7 +1361,7 @@ class Runtime:
                 if isinstance(exc, asyncio.CancelledError):
                     raise
                 message = 'Jupyter执行超时，已请求中断；不会自动重放代码' if interrupt_on_timeout else 'Jupyter控制通道超时，远端结果未知；未中断内核，不会自动重放代码'
-                raise AdapterError(message) from None
+                raise JupyterConnectionError(message) from None
             except AdapterError:
                 self._kernel_verified_id = None
                 self._kernel_verified_at = 0.0
@@ -1307,7 +1369,7 @@ class Runtime:
             except Exception as exc:
                 self._kernel_verified_id = None
                 self._kernel_verified_at = 0.0
-                raise AdapterError(f'Jupyter通道失败（{type(exc).__name__}），执行结果可能未知') from None
+                raise JupyterConnectionError(f'Jupyter通道失败（{type(exc).__name__}），执行结果可能未知') from None
 
     async def restart_comfy(self):
         async with self.lifecycle_lock:
@@ -1317,7 +1379,8 @@ class Runtime:
                 workers = max(1, min(2, int(self.settings().get('comfy_workers', 1))))
             except (TypeError, ValueError):
                 workers = 1
-            result = await self.execute(code + f'\nrestart_comfy(workers={workers})', timeout=180)
+            bundled = _bundled_nodes(self.handle.get('gpu'))
+            result = await self.execute(code + f'\nrestart_comfy(workers={workers}, bundled={bundled!r})', timeout=180)
             if result.get('executionError'):
                 await self._event('error', 'ComfyUI重启失败')
                 raise AdapterError('ComfyUI重启失败')

@@ -821,6 +821,35 @@ def parse_frame_interp(value):
 
 
 H3_VIDEO_NODES = ("MiniMaxH3ReferenceToVideo", "MiniMaxH3ImageToVideo")
+H3_T4_WORKFLOW = "h3-fl2va-keyframes-t4-int8"
+H3_UPSCALERS = {"anime": "realesr-animevideov3.pth", "live_action": "realesr-general-x4v3.pth"}
+
+
+def apply_h3_export(prompt, params):
+    """Insert the streaming pass immediately before each native H.264 save."""
+    saves = [n["inputs"] for n in prompt.values() if n["class_type"] == "SaveVideo"]
+    if not saves or any(n["class_type"] == "VHS_VideoCombine" for n in prompt.values()):
+        raise WorkflowError("H3 定帧导出需要 CreateVideo → SaveVideo 工作流")
+
+    def add(name, cls, **inputs):
+        while name in prompt:
+            name += "_"
+        prompt[name] = {"class_type": cls, "inputs": inputs}
+        return [name, 0]
+
+    resolution = params["h3_output_resolution"]
+    options = {}
+    if resolution:
+        options["upscale_model"] = add("h3_upscale", "UpscaleModelLoader", model_name=H3_UPSCALERS[params["h3_style"]])
+    for save in saves:
+        link = save.get("video")
+        if (not isinstance(link, list) or len(link) != 2 or link[1] != 0
+                or prompt.get(str(link[0]), {}).get("class_type") != "CreateVideo"
+                or save.get("format", "auto") not in ("auto", "mp4")
+                or save.get("format.codec", save.get("codec", "auto")) not in ("auto", "h264")):
+            raise WorkflowError("H3 定帧导出需要 CreateVideo 直接连接 MP4/H.264 SaveVideo")
+        save["video"] = add("h3_export", "DrawingStudioH3Video", video=link, frames=params["h3_output_frames"],
+                            resolution=resolution, **options)
 
 
 def parse_continue_frames(value, length):
@@ -836,15 +865,19 @@ def parse_continue_frames(value, length):
     return frames
 
 
-def compute_keyframe_indices(count, length, *, continue_mode=False, continue_frames=5, custom_frames=None):
+def compute_keyframe_indices(count, length, *, continue_mode=False, continue_frames=5, custom_frames=None,
+                             round_half_up=False):
     """计算 H3 多关键帧在时间轴上的锚定帧号（0 .. length-1）。"""
     if count <= 0:
         return []
+    # Match the preview's Math.round on short timelines (e.g. the midpoint of 0..29).
+    # Legacy aligned timelines keep their existing rounding.
+    nearest = (lambda value: math.floor(value + 0.5)) if round_half_up else round
     if continue_mode:
         if count == 1:
             auto = [length - 1]
         else:
-            auto = [round((i + 1) * (length - 1) / count) for i in range(count)]
+            auto = [nearest((i + 1) * (length - 1) / count) for i in range(count)]
             min_idx = min(length - 1, continue_frames)
             for i in range(count):
                 floor = min_idx if i == 0 else min(length - 1, auto[i - 1] + 1)
@@ -855,7 +888,7 @@ def compute_keyframe_indices(count, length, *, continue_mode=False, continue_fra
         if count == 1:
             auto = [0]
         else:
-            auto = [round(i * (length - 1) / (count - 1)) for i in range(count)]
+            auto = [nearest(i * (length - 1) / (count - 1)) for i in range(count)]
 
     if custom_frames is None:
         return auto
@@ -1084,7 +1117,34 @@ class WorkflowStore:
         h3_ref_nodes = [(key, node) for key, node in h3_nodes if node.get("class_type") == "MiniMaxH3ReferenceToVideo"]
         h3_i2v_nodes = [(key, node) for key, node in h3_nodes if node.get("class_type") == "MiniMaxH3ImageToVideo"]
         h3_continue_mode = bool(h3_i2v_nodes and any(n.get("class_type") == "LoadVideo" for n in record.get("workflow", {}).values()))
+        if ident == H3_T4_WORKFLOW:
+            fixed = {"steps": 2, "cfg": 1.0, "sampler": "euler", "scheduler": "manual",
+                     "negative_prompt": "", "denoise": 1.0}
+            for key, value in fixed.items():
+                if isinstance(p.get(key), bool) or p.get(key) not in (None, "", value):
+                    raise WorkflowError(f"H3 T4 两步工作流固定 {key}={value!r}")
+            if p.get("loras") or p.get("shift") is not None or p.get("sampler_name") not in (None, "", "euler"):
+                raise WorkflowError("H3 T4 两步工作流使用固定的 LoRA、Euler 和 Shift")
+            p.update(fixed)
+            # Short-clip clients may supply the requested count as length.
+            # Saved jobs carry the explicit count plus the padded native length.
+            if p.get("h3_output_frames") is None:
+                p["h3_output_frames"] = p.get("length", 30)
         if h3_nodes:
+            frames = p.get("h3_output_frames")
+            if frames is not None:
+                if frames not in (30, "30", 60, "60"):
+                    raise WorkflowError("H3 成片总帧数须为 30 或 60")
+                if (parse_frame_interp(p.get("frame_interp")) or p.get("duration_seconds") is not None
+                        or p.get("output_fps") not in (None, 24, "24")):
+                    raise WorkflowError("H3 定帧导出固定 24 fps，不能同时指定时长或补帧")
+                p["length"] = p["h3_output_frames"] = int(frames)
+                if h3_i2v_nodes and not h3_continue_mode and "keyframes" not in p and "ref_images" not in p:
+                    p["keyframes"] = [p[k] for k in ("image", "last_image") if p.get(k)]
+                    if p.get("last_image") and not p.get("image"):
+                        p.setdefault("keyframe_frames", [-1])
+            else:
+                p.pop("h3_output_frames", None)
             original = h3_nodes[0][1]["inputs"]
             for key in ("width", "height", "length"):
                 p.setdefault(key, original.get(key, 124 if key == "length" else 864 if key == "width" else 480))
@@ -1119,7 +1179,21 @@ class WorkflowStore:
             except (ValueError, TypeError, OverflowError) as exc:
                 raise WorkflowError("H3 视频参数无效：宽高须为 32 的倍数，帧率为 24，时长须为正数且对齐后不超过 3600 帧") from exc
             p["fps"] = 24
-            p["actual_duration_seconds"] = p["length"] / 24
+            p["actual_duration_seconds"] = p.get("h3_output_frames", p["length"]) / 24
+            resolution = p.get("h3_output_resolution", 1080 if ident == H3_T4_WORKFLOW else 0)
+            if resolution not in (0, "0", 1080, "1080", 2160, "2160") or isinstance(resolution, bool):
+                raise WorkflowError("H3 成片分辨率须为原尺寸、1080p 或 4K")
+            p["h3_output_resolution"] = int(resolution)
+            if int(resolution):
+                if frames is None:
+                    raise WorkflowError("H3 高清导出需要指定成片总帧数")
+                p.setdefault("h3_style", "anime")
+                if p["h3_style"] not in ("anime", "live_action"):
+                    raise WorkflowError("H3 超分类型须为 anime 或 live_action")
+                if max(p["width"], p["height"]) > 2 * min(p["width"], p["height"]):
+                    raise WorkflowError("H3 高清导出支持 1:2 到 2:1 画幅")
+            else:
+                p.pop("h3_style", None)
             interp = parse_frame_interp(p.get("frame_interp"))
             p["frame_interp"] = interp or "off"
             p["output_fps"] = interp or 24
@@ -1131,7 +1205,7 @@ class WorkflowStore:
             for key in ("duration_seconds", "fps", "length", "actual_duration_seconds", "frame_interp", "output_fps", "video_crf"):
                 p.pop(key, None)
         if not h3_nodes:
-            for key in ("ref_images", "keyframes", "keyframe_frames", "continue_frames"):
+            for key in ("ref_images", "keyframes", "keyframe_frames", "continue_frames", "h3_output_frames", "h3_output_resolution", "h3_style"):
                 p.pop(key, None)
             has_load_video = any(n.get("class_type") == "LoadVideo" for n in record.get("workflow", {}).values())
             if p["mode"] != "video_seedvr2" and not has_load_video:
@@ -1164,7 +1238,8 @@ class WorkflowStore:
                          and record["workflow"].get(str(n["inputs"]["image"][0]), {}).get("class_type") == "GetVideoComponents"),
                         5,
                     )
-                    p["continue_frames"] = parse_continue_frames(p.get("continue_frames", default_cf), p["length"])
+                    p["continue_frames"] = parse_continue_frames(
+                        p.get("continue_frames", default_cf), p.get("h3_output_frames", p["length"]))
                     if p.get("source_video"):
                         p["source_video"] = _path(p["source_video"])
                 else:
@@ -1182,10 +1257,11 @@ class WorkflowStore:
                     p["keyframes"] = [_path(v) for v in p["keyframes"]]
                     p["keyframe_frames"] = compute_keyframe_indices(
                         len(p["keyframes"]),
-                        p["length"],
+                        p.get("h3_output_frames", p["length"]),
                         continue_mode=h3_continue_mode,
                         continue_frames=p.get("continue_frames", 5),
                         custom_frames=p.get("keyframe_frames"),
+                        round_half_up=bool(p.get("h3_output_frames")),
                     )
                 else:
                     p.pop("keyframe_frames", None)
@@ -1456,8 +1532,12 @@ class WorkflowStore:
                 if model not in required:
                     required.append(model)
             p["refinement_workflow"] = {"id": advanced_id, "version": advanced["workflow_version"]}
-        if h3_nodes and parse_frame_interp(p.get("frame_interp")):
-            apply_h3_frame_interp(prompt, parse_frame_interp(p.get("frame_interp")))
+        if h3_nodes:
+            container_fps = 24
+            if p.get("h3_output_frames"):
+                apply_h3_export(prompt, p)
+            elif p["output_fps"] != 24:
+                container_fps = apply_h3_frame_interp(prompt, p["output_fps"])
         # Gather imported loader references too, so model syncing is not bypassed.
         for node in prompt.values():
             for field, kind in MODEL_LOADERS.get(node["class_type"], {}).items():
@@ -1466,11 +1546,9 @@ class WorkflowStore:
                     node["inputs"][field] = resolve(value, kind)
         if h3_nodes:
             # Finalize after custom field mappings, preserving audio/video references.
-            interp = parse_frame_interp(p.get("frame_interp"))
-            output_fps = 48 if interp == 48 else 72 if interp == 60 else 24
             for node in prompt.values():
                 if node["class_type"] in ("CreateVideo", "VHS_VideoCombine"):
-                    node["inputs"]["fps" if node["class_type"] == "CreateVideo" else "frame_rate"] = output_fps
+                    node["inputs"]["fps" if node["class_type"] == "CreateVideo" else "frame_rate"] = container_fps
             if h3_ref_nodes and "ref_images" in p:
                 old_loads = set()
                 for node_id, _ in h3_ref_nodes:

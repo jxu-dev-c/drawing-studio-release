@@ -1,6 +1,7 @@
 """Tests for SeedVR2 video upscaling, high-quality video export CRF, and model resolution priority."""
 import asyncio
 import copy
+import hashlib
 import json
 import os
 import subprocess
@@ -8,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from colab import bootstrap
 
 from .database import Database
 from .gallery import Gallery
@@ -80,6 +83,27 @@ class SeedVR2VideoWorkflowTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.store = WorkflowStore(Path(self.tmp.name))
+
+    def test_t4_native_bf16_probe_requires_opt_in_and_exact_extension(self):
+        dest = Path(self.tmp.name)
+        path = dest / 'src/optimization/compatibility.py'
+        path.parent.mkdir(parents=True)
+        original = b'BFLOAT16_SUPPORTED = _probe_bfloat16_support()\n'
+        path.write_bytes(original)
+        node = dict(url='https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler',
+                    ref='f7362118d67db1045f4374428a0f5c814c7d0b7a', t4_native_bf16_check=True)
+        # Unknown file contents must be left alone even when explicitly enabled.
+        bootstrap._seedvr2_native_bf16(node, dest, 'T4')
+        self.assertEqual(path.read_bytes(), original)
+        with patch.object(bootstrap, '_SEEDVR2_COMPAT_SHA256', hashlib.sha256(original).hexdigest()):
+            for gpu, options in [('L4', {}), ('T4', {'ref': 'main'}), ('T4', {'t4_native_bf16_check': False}),
+                                 ('T4', {'url': 'https://github.com/another/ComfyUI-SeedVR2_VideoUpscaler'})]:
+                bootstrap._seedvr2_native_bf16({**node, **options}, dest, gpu)
+                self.assertEqual(path.read_bytes(), original)
+            for _ in range(2):
+                bootstrap._seedvr2_native_bf16(node, dest, 'T4')
+                self.assertEqual(path.read_bytes(),
+                                 b'BFLOAT16_SUPPORTED = torch.cuda.is_bf16_supported(including_emulation=False)\n')
 
     def test_builtin_list_and_graph_wiring(self):
         listed = {w["id"]: w for w in self.store.list()}

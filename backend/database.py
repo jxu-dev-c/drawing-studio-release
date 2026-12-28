@@ -18,6 +18,7 @@ _SLIM_PARAM_KEYS = (
     'steps', 'cfg', 'shift', 'seed', 'sampler', 'scheduler', 'mode',
     'workflow', 'workflow_id', 'duration_seconds', 'video_crf',
     'source_video', 'source_video_id', 'parent_id', 'upscale',
+    'h3_output_frames', 'h3_output_resolution', 'h3_style', 'actual_duration_seconds', 'length', 'fps',
     'project', 'album', 'resolution', 'frame_interp', 'output_fps', 'source',
     'denoise', 'n', 'batch_size', 'keyframe_frames', 'continue_frames',
 )
