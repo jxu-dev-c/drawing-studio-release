@@ -1,8 +1,10 @@
 """The API hostname: keys only, own work only, safe retries, limits and signed links."""
 import asyncio
 import io
+import json
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -11,6 +13,7 @@ from PIL import Image
 
 from . import main, public_api, test_access
 from .access import CloudflareAccess
+from .workflow_catalog import DEFAULT_CONFIG
 
 API = 'https://api.example.org'
 
@@ -59,6 +62,150 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
         for row in rows:
             self.finish(row['id'])
+
+    async def test_workflow_catalog_pages_cover_every_id_and_keep_original_routes(self):
+        self.workflows.sync_bundled(Path(__file__).resolve().parents[1] / 'workflows')
+        defaults = json.loads(DEFAULT_CONFIG.read_text())
+        (self.root / 'workflow_catalog.json').write_text('{"hidden":[]}')
+        full = await self.api.get('/api/workflows', headers=self.one)
+        self.assertEqual(full.json(), (await self.client.get('/api/workflows', headers=self.alice)).json())
+        ids = {w['id'] for w in full.json()}
+        first = await self.api.get('/api/workflow-catalog', headers=self.one)
+        self.assertEqual(first.status_code, 200)
+        self.assertLess(len(first.content), len(full.content) // 10)
+        page = first.json()
+        self.assertEqual(page['total'], len(ids))
+        self.assertEqual(sum(page['groups'].values()), len(ids))
+        expected = [ident for ident in defaults['featured'] if ident in ids]
+        self.assertEqual([item['id'] for item in page['items']], expected[:defaults['page_size']])
+        seen = []
+        while True:
+            self.assertLessEqual(len(page['items']), defaults['page_size'])
+            if 'groups' not in page:
+                self.assertTrue(page['items'])
+            for item in page['items']:
+                self.assertNotIn('workflow', item)
+                self.assertNotIn('mapping', item)
+                seen.append(item['id'])
+            self.assertLessEqual(len(seen), len(ids))
+            if not page['next']:
+                break
+            page = (await self.api.get(page['next'], headers=self.one)).json()
+        self.assertCountEqual(seen, ids)
+        # Checking a less common preset still returns the original filtered graph.
+        detail = await self.api.get(first.json()['detail'].format(id='moss-civitai-3415950'), headers=self.one)
+        self.assertIn('workflow', detail.json())
+        self.assertEqual(detail.json(), next(w for w in full.json() if w['id'] == detail.json()['id']))
+
+    async def test_workflow_catalog_search_and_submit_by_id(self):
+        self.workflows.sync_bundled(Path(__file__).resolve().parents[1] / 'workflows')
+
+        async def search(**params):
+            result = await self.api.get('/api/workflow-catalog', headers=self.one, params=params)
+            self.assertEqual(result.status_code, 200)
+            return result.json()
+
+        self.assertEqual((await search(q='换装'))['items'][0]['id'], 'qwen-image-21-edit')
+        self.assertEqual((await search(q='mask'))['items'][0]['id'], 'sdxl-inpaint')
+        self.assertEqual((await search(q='视频超分'))['items'][0]['id'], 'video-seedvr2')
+        self.assertEqual((await search(q='换装', group='video'))['items'], [])
+        self.assertTrue((await search(q='SUPIR'))['items'][0]['requires_import'])
+        (self.root / 'workflow_catalog.json').write_text('{"page_size":1}')
+        video = await search(group='video', q='续写 INT8')
+        self.assertGreater(video['total'], 1)
+        self.assertEqual(len(video['items']), 1)
+        second = (await self.api.get(video['next'], headers=self.one)).json()
+        self.assertEqual(second['total'], video['total'])
+        self.assertNotEqual(second['items'], video['items'])
+        for item in video['items'] + second['items']:
+            self.assertEqual(item['group'], 'video')
+            self.assertIn('INT8', item['name'])
+            self.assertIn('续写', item['usage'])
+        item = (await search(q='MOSS-SFT'))['items'][0]
+        self.assertEqual(item['id'], 'moss-sft')
+        task = await self.api.post('/api/tasks', headers=self.one,
+                                   json={'workflow_id': item['id'], 'prompt': 'test'})
+        self.assertEqual(task.status_code, 202)
+        self.assertEqual(self.db.get('tasks', task.json()['id'])['params']['workflow_id'], item['id'])
+
+    async def test_workflow_catalog_live_visibility_and_new_models(self):
+        self.workflows.sync_bundled(Path(__file__).resolve().parents[1] / 'workflows')
+        self.workflows.save({'id': 'next-model', 'name': 'New Ink', 'mode': 'api',
+                             'workflow': {'1': {'class_type': 'SaveImage', 'inputs': {}}}})
+        url = '/api/workflow-catalog'
+        path = self.root / 'workflow_catalog.json'
+        full = (await self.client.get('/api/workflows', headers=self.alice)).json()
+        path.write_text(json.dumps({
+            'featured': ['not-installed', 'moss-sft', 'next-model', 'sdxl-inpaint'],
+            'hidden': ['moss-sft', 'h3-*'],
+            'workflows': {
+                'next-model': {'group': 'illustration', 'usage': 'Draw in ink', 'keywords': '水墨'},
+                'sdxl-inpaint': {'usage': 'New instructions'},
+            },
+        }))
+        first = (await self.api.get(url, headers=self.one)).json()
+        self.assertEqual([i['id'] for i in first['items']], ['next-model', 'sdxl-inpaint'])
+        self.assertEqual(first['items'][1]['group'], 'edit')
+        self.assertEqual(first['items'][1]['usage'], 'New instructions')
+        expected = {w['id'] for w in full if w['id'] != 'moss-sft' and not w['id'].startswith('h3-')}
+        self.assertEqual(first['total'], len(expected))
+        self.assertEqual(sum(first['groups'].values()), len(expected))
+        results = await self.api.get(url, headers=self.one, params={'q': '水墨', 'group': 'illustration'})
+        self.assertEqual(results.json()['items'], [first['items'][0]])
+        self.assertEqual((await self.api.get(url + '?q=h3-', headers=self.one)).json()['total'], 0)
+        folded = (await self.api.get(url + '?q=moss-sft', headers=self.one)).json()['items']
+        self.assertIn('moss-sft-4step', {i['id'] for i in folded})
+        self.assertNotIn('moss-sft', {i['id'] for i in folded})
+        self.assertEqual((await self.client.get('/api/workflows', headers=self.alice)).json(), full)
+        detail = await self.api.get('/api/workflows/moss-sft', headers=self.one)
+        self.assertEqual(detail.json()['id'], 'moss-sft')
+        submitted = await self.api.post('/api/tasks', headers=self.one,
+                                        json={'workflow_id': 'moss-sft', 'prompt': 'test'})
+        self.assertEqual(submitted.status_code, 202)
+
+        path.write_text('{"featured": [], "hidden": []}')
+        empty = (await self.api.get(url, headers=self.one)).json()
+        self.assertEqual(empty['items'], [])
+        self.assertEqual(empty['next'], url + '?offset=0')
+        page = (await self.api.get(empty['next'], headers=self.one)).json()
+        self.assertTrue(page['items'])
+        self.assertEqual(page['total'], len(full))
+        path.write_text('{"featured": ["moss-sft", "next-model"]}')
+        updated = (await self.api.get(url, headers=self.one)).json()
+        self.assertEqual([i['id'] for i in updated['items']], ['moss-sft', 'next-model'])
+        self.assertEqual(updated['items'][1]['group'], 'custom')
+
+    async def test_invalid_workflow_catalog_fails_closed_and_recovers(self):
+        path = self.root / 'workflow_catalog.json'
+        for invalid in ('{', '{"hidden":"private"}', '{"hiden":[]}', '{"page_size":0}',
+                        '{"workflows":{"private":{"group":" "}}}'):
+            path.write_text(invalid)
+            result = await self.api.get('/api/workflow-catalog', headers=self.one)
+            self.assertEqual(result.status_code, 503)
+            self.assertEqual(result.json()['error']['code'], 'invalid_workflow_catalog')
+            self.assertNotIn('private', result.text)
+        self.assertEqual((await self.api.get('/api/workflows', headers=self.one)).status_code, 200)
+        path.unlink()
+        self.assertEqual((await self.api.get('/api/workflow-catalog', headers=self.one)).status_code, 200)
+
+    async def test_workflow_catalog_only_indexes_public_labels_and_live_records(self):
+        url = '/api/workflow-catalog'
+        self.assertEqual((await self.api.get(url)).status_code, 401)
+        for params in [{'offset': -1}, {'q': 'x' * 129}]:
+            self.assertEqual((await self.api.get(url, params=params, headers=self.one)).status_code, 422)
+        self.workflows.save({'id': 'catalog', 'name': 'Custom Ink', 'mode': 'api', 'import_notes': 'private-note',
+                             'workflow': {'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'secret-prompt'}}}})
+        root = (await self.api.get(url, headers=self.one)).json()
+        self.assertEqual(root['groups']['custom'], 1)
+        self.assertNotIn('moss-sft', {i['id'] for i in root['items']})
+        custom = await self.api.get(root['browse'].format(group='custom'), headers=self.one)
+        self.assertEqual(custom.json()['items'], [{'id': 'catalog', 'name': 'Custom Ink', 'group': 'custom'}])
+        for term in ('secret-prompt', 'private-note', 'CLIPTextEncode'):
+            result = await self.api.get(url, params={'q': term}, headers=self.one)
+            self.assertEqual(result.json(), {'items': [], 'total': 0, 'next': None})
+        self.assertEqual((await self.api.get('/api/workflows/catalog', headers=self.one)).json()['id'], 'catalog')
+        self.workflows.delete('catalog')
+        self.assertEqual((await self.api.get(url, params={'q': 'Ink'}, headers=self.one)).json()['items'], [])
 
     async def test_submit_poll_and_fetch_with_nothing_but_a_key(self):
         created = await self.api.post('/api/tasks', headers=self.one, json=self.body)

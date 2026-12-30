@@ -1,0 +1,40 @@
+{
+  "page_size": 8,
+  "featured": [
+    "moss-sft-4step",
+    "moss-sft",
+    "qwen-image-21-edit",
+    "sdxl-inpaint",
+    "sdxl-img2img",
+    "h3-fl2va-keyframes-t4-int8",
+    "seedvr2",
+    "video-seedvr2"
+  ],
+  "hidden": [],
+  "workflows": {
+    "qwen-image-21-edit": {"group": "edit", "usage": "指令改图，传 prompt 和 ref_images，第一张为原图，共 1–10 张", "keywords": "换装 换衣服 换背景 改色 多图参考 图片编辑 instruction recolor outfit background 参考图"},
+    "sdxl-img2img": {"group": "edit", "usage": "图生图，传 model、input_image 和成品描述 prompt，用 denoise 控制改动幅度", "keywords": "重绘"},
+    "sdxl-inpaint": {"group": "edit", "usage": "局部重绘，传 model、input_image、mask 和 prompt，白色区域重画", "keywords": "蒙版 遮罩 修手"},
+    "anima-base": {"group": "image", "keywords": "二次元 动漫 anime 文生图"},
+    "krea2-moss-dual": {"group": "image", "keywords": "文生图", "usage": "先用 Krea2 构图，再用 MOSS 重绘，传 prompt"},
+    "moss-base": {"group": "image", "keywords": "文生图"},
+    "moss-sft": {"group": "image", "usage": "标准文生图，支持 negative_prompt 和自定义采样", "keywords": "standard negative 负向词"},
+    "moss-sft-4step": {"group": "image", "usage": "快速文生图，传 prompt，固定四步，仅正向词", "keywords": "fast preview draft 快速出图 预览 草稿"},
+    "sdxl-txt2img": {"group": "image", "keywords": "文生图", "usage": "通用文生图，传 model 和 prompt，可加 LoRA"},
+    "hsr-style-*": {"group": "style", "keywords": "画风 风格 文生图 二次元 动漫 anime"},
+    "moss-civitai-*": {"group": "style", "keywords": "画风 风格 文生图 lora"},
+    "pack-anima-seedvr2": {"group": "style", "keywords": "画风 风格 文生图 二次元 动漫 anime"},
+    "pack-illustrious-seedvr2": {"group": "style", "keywords": "画风 风格 文生图 二次元 动漫 anime"},
+    "esrgan": {"group": "upscale", "keywords": "高清 放大 超分", "usage": "快速放大图片，传 input_image 和 upscale_model"},
+    "sdxl-hires": {"group": "upscale", "keywords": "高清 放大 超分", "usage": "高清重绘，传 model 和 prompt，可选 input_image"},
+    "seedvr2": {"group": "upscale", "usage": "图片精修，传 input_image", "keywords": "图片放大 图片超分 image enhance"},
+    "supir": {"group": "upscale", "keywords": "高清 放大 超分", "usage": "需要管理员先导入工作流"},
+    "video-seedvr2": {"group": "upscale", "usage": "视频精修，传 source_video 或 source_video_id", "keywords": "视频放大 视频超分 video enhance"},
+    "h3-fl2va-continue-*": {"group": "video", "keywords": "视频续写 视频延长 extend source_video", "usage": "视频续写，传 source_video 和 prompt，可用 keyframes 引导"},
+    "h3-fl2va-keyframes-*": {"group": "video", "keywords": "图生视频 首尾帧 关键帧", "usage": "按时长生成视频，传 keyframes、prompt 和 duration_seconds"},
+    "h3-fl2va-keyframes-t4-int8": {"group": "video", "usage": "关键帧短片，传 prompt、keyframes 和 h3_output_frames（30 或 60）", "keywords": "图生视频 首尾帧"},
+    "h3-full-mystic-v5-reference": {"group": "video", "keywords": "参考图生成视频 reference ref_images", "usage": "传 prompt 和 ref_images，纯文字时传空数组"},
+    "h3-full-mystic-v5-text": {"group": "video", "keywords": "文生视频 text", "usage": "传 prompt 和 ref_images，纯文字时传空数组"},
+    "h3-studio-*": {"group": "video", "keywords": "参考图生成视频 reference ref_images", "usage": "传 prompt 和 ref_images，纯文字时传空数组"}
+  }
+}

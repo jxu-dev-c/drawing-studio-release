@@ -8,6 +8,9 @@ mkdir -p "$DIR/workflows"
 chmod 700 "$DIR"
 cp -a "$STUDIO_DIR/compose.yaml" "$DIR/compose.yaml"
 [ -f "$STUDIO_DIR/data/runtime.json" ] && cp -a "$STUDIO_DIR/data/runtime.json" "$DIR/runtime.json" || true
+if [ -f "$STUDIO_DIR/data/workflow_catalog.json" ]; then
+    cp -a "$STUDIO_DIR/data/workflow_catalog.json" "$DIR/workflow_catalog.json"
+fi
 [ -d "$STUDIO_DIR/data/workflows" ] && cp -a "$STUDIO_DIR/data/workflows/." "$DIR/workflows/" || true
 # Online sqlite backup (container is running; do not copy wal hot)
 python3 - << PY

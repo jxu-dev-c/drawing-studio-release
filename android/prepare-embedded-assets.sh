@@ -24,6 +24,8 @@ for f in "$ROOT_DIR"/backend/*.py; do
   cp "$f" "$PY_DIR/backend/$base"
 done
 
+cp "$ROOT_DIR/backend/workflow_catalog.json" "$PY_DIR/backend/"
+
 # Copy Colab bootstrap scripts needed by backend/runtime.py and backend/llm_runtime.py
 for cf in "$ROOT_DIR"/colab/*.py; do
   [ -f "$cf" ] && cp "$cf" "$PY_DIR/colab/$(basename "$cf")"

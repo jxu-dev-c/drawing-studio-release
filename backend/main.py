@@ -20,7 +20,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, File, WebSocket, WebSocketException
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile, File, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -41,6 +41,7 @@ from .gallery import Gallery, normalize_project_name, record_project
 from .release import API_LEVEL, ActiveRequests, Release
 from .tasks import MOSS_T4_MAX_CONCURRENCY, moss_t4_concurrency
 from .vault import VaultError
+from .workflow_catalog import CATALOG_PATH, load_catalog, workflow_catalog
 
 mimetypes.add_type('image/webp', '.webp')
 mimetypes.add_type('video/webm', '.webm')
@@ -1822,6 +1823,19 @@ async def save_preset(request: Request):
 @app.delete('/api/presets/{preset_id}')
 async def remove_preset(preset_id: str):
     return {'ok': db.delete('presets', preset_id)}
+
+
+@app.get(CATALOG_PATH)
+def discover_workflows(group: str = Query('', max_length=32), q: str = Query('', max_length=128),
+                       offset: int | None = Query(None, ge=0)):
+    """Browse task-oriented summaries or search by ID, name and keywords without loading graphs into the response."""
+    try:
+        config = load_catalog(DATA)
+    except (OSError, ValueError) as exc:
+        # A broken visibility rule must not silently expose a hidden preset.
+        log.error('Invalid workflow_catalog.json (%s)', type(exc).__name__)
+        raise ApiError(503, 'invalid_workflow_catalog', '请管理员检查工作流目录配置') from None
+    return workflow_catalog(workflows.list(), config, group=group, q=q, offset=offset)
 
 
 @app.get('/api/workflows')

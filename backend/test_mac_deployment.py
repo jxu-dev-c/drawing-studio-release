@@ -163,11 +163,14 @@ class HomeMacTests(unittest.IsolatedAsyncioTestCase):
         (private / 'keys.json').write_text('excluded')
         (private / 'media-keys.txt').write_text('AGE-SECRET-KEY-1EXCLUDED')
         (self.root / 'data/movie.mp4').write_bytes(b'not a backup')
+        catalog = self.root / 'data/workflow_catalog.json'
+        catalog.write_text('{"hidden":["example"]}')
         encrypted = self.root / 'test.age'
         backup.encrypt(self.root, recipient, encrypted)
         restored = self.root / 'restored'
         backup.restore(encrypted, key, restored)
         self.assertEqual(Database(restored / 'data/studio.sqlite3').get('tasks', 'queued')['status'], 'queued')
+        self.assertEqual((restored / 'data/workflow_catalog.json').read_text(), catalog.read_text())
         self.assertTrue((restored / 'config/private/drive.json').is_file())
         self.assertFalse((restored / 'config/private/keys.json').exists())
         self.assertFalse((restored / 'config/private/media-keys.txt').exists())

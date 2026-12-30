@@ -14,12 +14,20 @@ DRAWING_API_KEY   # 以 ds- 开头，放在 Authorization: Bearer 请求头中
 1. **GPU 平时是关的，你不能开机。** 图片任务会排队，开机后自动开始。看到 `waiting_for_gpu` 时告诉用户“已排队，等待开机”，记下任务 id，不要重复提交。
 2. **优先用 `POST /api/tasks`。** 它立即返回任务 id。`/v1/images` 会占住连接，适合 GPU 已开机时出一两张图。
 3. **优先指定 `workflow_id`，而不是 `model`。** 工作流带有调好的采样参数。只给 `model` 会使用通用参数，效果可能较差。
-4. **按任务选择提示词。** 常规图生图描述成品。按指令改图时使用 `qwen-image-21-edit`，直接描述要修改和保留的内容。
+4. **按任务选择提示词。** 常规图生图描述成品。按指令改图时直接描述要修改和保留的内容。
 5. **每次提交都带 `Idempotency-Key`。** 除了 OpenAI SDK 的自动重试，GPU 开机时重复发送相同请求会再生成一次。
 
-## 推荐流程
+## 先选工作流
 
-需要原版画质、负向词或自定义采样时用 `moss-sft`。用户接受蒸馏输出差异、只需要快速预览时，可指定 `moss-sft-4step` 并省略负向词、LoRA、Shift 和采样参数。四步工作流也使用 MOSS SFT，固定 Euler 和 CFG 1。要出多张不同的图时，一次提交所有任务再逐个查询，T4 会自动两路并发。详见 [T4 实测](MOSS_T4.md)。
+已经知道 `workflow_id` 就直接提交。需要选型时，先用 `GET /api/workflow-catalog`，首页默认最多 8 个常用选项，具体推荐和分组以当前服务返回的目录为准。看 `items` 中的 `id` 和 `usage`，找到合适的就停。
+
+- 目标明确时可以直接搜 `?q=换装`、`?q=局部重绘` 或 `?group=video&q=续写%20INT8`。从需求中提取短关键词，空格表示同时匹配。不要把完整提示词或私密内容写进 URL。
+- 想看同类方案时，按首页 `groups` 中的组名传 `group`。只有当前页没有合适选项时才跟随 `next`。无匹配时先减少关键词。
+- 只有需要核对节点或映射时才读 `GET /api/workflows/{id}`。目录展示的是工作流配置，模型是否在库可另查 `GET /api/models`。跳过标记为 `requires_import` 的占位项。
+
+## 文生图示例
+
+以默认目录为例，需要原版画质、负向词或自定义采样时用 `moss-sft`。用户接受蒸馏输出差异、只需要快速预览时，可指定 `moss-sft-4step` 并省略负向词、LoRA、Shift 和采样参数。四步工作流也使用 MOSS SFT，固定 Euler 和 CFG 1。要出多张不同的图时，一次提交所有任务再逐个查询，T4 会自动两路并发。详见 [T4 实测](MOSS_T4.md)。
 
 ```python
 import os, time, requests
@@ -27,14 +35,19 @@ import os, time, requests
 api = os.environ["DRAWING_API"]
 auth = {"Authorization": "Bearer " + os.environ["DRAWING_API_KEY"]}
 
-# 1. 选择工作流。mode 为 api、custom 或 txt2img 的通常是文生图
-for w in requests.get(api + "/api/workflows", headers=auth, timeout=30).json():
-    print(w["id"], w["mode"], w["name"])
+# 1. 按需查找，已知 ID 可以跳过。此处找支持负向词的标准文生图。
+r = requests.get(api + "/api/workflow-catalog", headers=auth,
+                 params={"group": "image", "q": "负向词"}, timeout=30)
+r.raise_for_status()
+matches = r.json()["items"]
+if not matches:
+    raise SystemExit("未找到支持负向词的文生图工作流")
+workflow_id = matches[0]["id"]
 
 # 2. 提交。名称由你决定，同一个任务重试时保持不变
 r = requests.post(api + "/api/tasks", timeout=30,
                   headers={**auth, "Idempotency-Key": "poster-001"},
-                  json={"workflow_id": "moss-sft", "prompt": "lantern courtyard, ink wash, night",
+                  json={"workflow_id": workflow_id, "prompt": "lantern courtyard, ink wash, night",
                         "width": 832, "height": 1248})
 r.raise_for_status()
 task = r.json()

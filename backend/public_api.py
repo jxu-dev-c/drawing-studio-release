@@ -11,6 +11,8 @@ import time
 
 from fastapi import HTTPException
 
+from .workflow_catalog import CATALOG_PATH
+
 log = logging.getLogger(__name__)
 
 # Generous for one agent that polls, small enough that a leaked key cannot flood a single Mac and GPU.
@@ -39,7 +41,7 @@ API_ROUTES = {
     'GET': frozenset({
         '/v1/models', '/v1/models/{model_id:path}', '/v1/images/{image_id}/content',
         '/api/llm/v1/models', '/api/llm/v1/models/{model_id:path}',
-        '/api/availability', '/api/models', '/api/workflows', '/api/workflows/{workflow_id}',
+        '/api/availability', '/api/models', CATALOG_PATH, '/api/workflows', '/api/workflows/{workflow_id}',
         '/api/tasks', '/api/tasks/{task_id}', '/api/gallery/{image_id}/download', '/api/gallery/{image_id}/thumbnail',
     }),
     'POST': frozenset({'/api/tasks', '/api/tasks/{task_id}/cancel', '/api/uploads',

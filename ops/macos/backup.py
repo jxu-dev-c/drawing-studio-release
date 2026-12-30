@@ -13,7 +13,7 @@ import tempfile
 
 # Never include media, uploads, private encryption keys, R2 or Tunnel credentials.
 FILES = re.compile(
-    r'data/(?:studio\.sqlite3|runtime\.json|llm_runtime\.json|cu_ledger\.json|workflows/[^/]+\.json)'
+    r'data/(?:studio\.sqlite3|runtime\.json|llm_runtime\.json|cu_ledger\.json|workflow_catalog\.json|workflows/[^/]+\.json)'
     r'|config/(?:service\.json|google-oauth-client\.json|private/(?:drive|colab(?:-[\w-]+)?)\.json)'
 )
 MAX_SNAPSHOT = 500_000_000
