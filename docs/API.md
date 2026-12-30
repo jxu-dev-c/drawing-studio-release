@@ -45,6 +45,33 @@ curl -sSo result.png "DOWNLOAD_URL"
 - 使用素材时，先以表单字段 `file` 上传到 `POST /api/uploads`，再把返回的 `path` 作为 `input_image` 提交，并设置 `"mode": "img2img"`。单次上传不超过 100 MB。
 - `POST /api/tasks/TASK_ID/cancel` 取消任务。
 
+### Qwen Image 2.1 Turbo 指令编辑
+
+按顺序将原图和参考图分别上传到 `POST /api/uploads`（表单字段 `file`），把返回的 `path` 放入 `ref_images`，再请求 `POST /api/tasks`。
+
+```json
+{
+  "workflow_id": "qwen-image-21-edit",
+  "ref_images": ["source.png", "fabric.png"],
+  "prompt": "把 <image1> 中沙发的面料换成 <image2> 的花纹，保持房间布局和光线不变。",
+  "edit_resolution": 1024
+}
+```
+
+- 输入共 1–10 张，第一张是原图。单图也可只传 `input_image`。使用 `ref_images` 时以该数组为准。
+- `edit_resolution` 可选 512、768、1024（默认）、1536、2048。每张图按该值的平方分配像素，宽高按比例取整到 32 的倍数。输出跟随首图比例，忽略 `width`、`height` 和 `size`。
+- 每次输出 1 张。固定 8 步 Euler、CFG 1 和 Turbo 噪声序列。可以指定 `seed`，请省略负向词、LoRA、Shift 和采样设置。直接使用指令，不加载提示词改写模型。
+- 需要保持蒙版外像素不变时，使用 `sdxl-inpaint`。此工作流不接收 `mask`。
+
+**Colab T4 实测**　标准内存实例（显存 14,912 MiB，系统内存 12,975 MiB），单个 [ComfyUI 0.50.0 工作进程](https://github.com/Comfy-Org/ComfyUI/commit/b1236404b5548be324833da7504bf4152eface82)。模型套装约 17.3 GB，扩散模型使用 FP16 计算。两次测试都使用 800×600 的杯子插图和默认 `edit_resolution=1024`，输出 1184×896 RGBA PNG。
+
+| 测试 | Seed | Studio 生成耗时 | 采样到的显存峰值 |
+| --- | ---: | ---: | ---: |
+| 单图，红杯子改成蓝色 | 1234 | 106.18 秒 | 14,775 MiB |
+| 双图，红杯子改成参考图的绿色 | 1235 | 128.23 秒 | 14,887 MiB |
+
+两个任务在同一实例上顺序执行，各测一次。耗时不含开机和下载，显存通过 `nvidia-smi` 每 200 毫秒采样一次。T4 建议从单图开始，显存不足时将 `edit_resolution` 降到 768 或 512。10 张输入只做了节点校验，未在 T4 上实跑。
+
 ### MiniMax H3 定帧短片
 
 先上传首帧。将返回的 `path` 放进下面的 `keyframes`，请求 `POST /api/tasks`。下载结果时保存为 MP4。

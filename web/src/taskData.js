@@ -1,4 +1,4 @@
-import { defaultParams } from './defaultParams.js';
+import { defaultParams, QWEN_EDIT_WORKFLOW } from './defaultParams.js';
 import { h3Mode, H3_VIDEO_NODES, H3_T4_WORKFLOW, h3ExportModels, h3ExportSize, h3ShortClip } from './h3Video.js';
 import { shortSeedVR2ModelName } from './seedvr2Config.js';
 
@@ -121,6 +121,9 @@ export function workflowParams(w, models) {
     }
   }
 
+  if (w.id === QWEN_EDIT_WORKFLOW) {
+    Object.assign(out, { ref_images: [], steps: 8, cfg: 1, sampler: 'euler', scheduler: 'manual', denoise: 1 });
+  }
   if (w.id === 'moss-sft-4step') {
     Object.assign(out, { steps: 4, cfg: 1, sampler: 'euler', scheduler: 'manual', denoise: 1, negative_prompt: '' });
   }
@@ -227,6 +230,7 @@ export function taskTypeBadge(task) {
   if (p.mode === 'seedvr2' || wf === 'seedvr2' || p.mode === 'supir' || p.mode === 'upscale') {
     return { kind: 'image_refine', label: '图像精修', unit: '张', tone: 'warn' };
   }
+  if (wf === QWEN_EDIT_WORKFLOW) return { kind: 'img2img', label: '指令编辑', unit: '张', tone: 'info' };
   if (p.mode === 'inpaint') return { kind: 'inpaint', label: '局部修复', unit: '张', tone: 'muted' };
   if (p.mode === 'img2img') return { kind: 'img2img', label: '图生图', unit: '张', tone: 'muted' };
   if (p.mode === 'hires') return { kind: 'hires', label: '高清重绘', unit: '张', tone: 'muted' };
@@ -451,6 +455,9 @@ export function classifyWorkflow(w) {
       badges: [w?.mode === 'video_seedvr2' ? '视频精修' : '图像精修'],
     };
   }
+  if (id === QWEN_EDIT_WORKFLOW) {
+    return { category: 'custom', categoryLabel: 'Qwen Image 2.1', route: 'edit', badges: ['指令编辑', 'Turbo', 'INT8'] };
+  }
   const graphText = JSON.stringify(w?.workflow || {}).toLowerCase();
   if (id.includes('moss') || graphText.includes('moss_image')) {
     const isSft = graphText.includes('moss_image_sft') || (id.includes('moss') && id.includes('sft'));
@@ -489,6 +496,7 @@ export function classifyWorkflow(w) {
 export function workflowQuickSpec(w) {
   if (!w?.workflow) return '';
   if (w.id === H3_T4_WORKFLOW) return '30 / 60 帧 · 24 fps · 1080p / 4K';
+  if (w.id === QWEN_EDIT_WORKFLOW) return '8步 · 1–10 张输入 · 按原图比例编辑';
   if (w.id === 'moss-sft-4step') return '4步 · FP16 · CFG 1 · Euler · 仅正向词';
   const meta = classifyWorkflow(w);
   if (!['moss', 'custom'].includes(meta.category)) return '';
@@ -507,7 +515,7 @@ export function workflowQuickSpec(w) {
 }
 
 export function workflowSupportsLora(w) {
-  if (w?.id === 'moss-sft-4step' || w?.id === H3_T4_WORKFLOW) return false;
+  if (w?.id === QWEN_EDIT_WORKFLOW || w?.id === 'moss-sft-4step' || w?.id === H3_T4_WORKFLOW) return false;
   if (!w?.workflow) return true;
   return Object.values(w.workflow).some(n =>
     ['LoraLoader', 'LoraLoaderModelOnly', 'ModelSamplingAuraFlow', 'ModelSamplingSD3', 'UNETLoader', 'CheckpointLoaderSimple'].includes(

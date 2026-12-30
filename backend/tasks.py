@@ -43,7 +43,10 @@ from urllib.parse import urlencode
 
 from .database import task_summary, slim_task_result
 from .runtime import AdapterError
-from .workflows import WorkflowError, now, adapt_seedvr2, adapt_save_video, MODEL_LOADERS, combo_choices, H3_T4_WORKFLOW
+from .workflows import (
+    H3_T4_WORKFLOW, MODEL_LOADERS, QWEN_EDIT_WORKFLOW, WorkflowError, adapt_save_video,
+    adapt_seedvr2, combo_choices, has_node_input, now,
+)
 from .gallery import normalize_project_name, record_project
 from .media import run_video
 from .public_api import MAX_IMAGES
@@ -335,11 +338,14 @@ class Tasks:
         defaults = copy.deepcopy(config.get("generation_defaults", {}))
         defaults.update((selected or {}).get("defaults", {}))
         target_workflow = p.get("workflow") or p.get("workflow_id") or defaults.get("workflow_id")
-        if target_workflow in ("moss-sft-4step", H3_T4_WORKFLOW):
+        if target_workflow in ("moss-sft-4step", H3_T4_WORKFLOW, QWEN_EDIT_WORKFLOW):
             # General sampling defaults do not apply to the distilled graphs.
             # Explicit request parameters still go through workflow validation.
             for field in ("steps", "cfg", "sampler", "sampler_name", "scheduler", "shift",
                           "denoise", "negative_prompt", "loras"):
+                defaults.pop(field, None)
+        if target_workflow == QWEN_EDIT_WORKFLOW:
+            for field in ("n", "batch_size", "ref_images", "image", "input_image", "mask", "prompt"):
                 defaults.pop(field, None)
         if target_workflow == H3_T4_WORKFLOW:
             for field in ("width", "height", "size", "fps", "output_fps", "duration_seconds", "frame_interp", "length"):
@@ -1081,6 +1087,9 @@ class Tasks:
                 info, from_cache = await self._get_object_info(instance, port, needed_classes, force=True)
                 missing = sorted(required - set(info))
             if missing:
+                if row.get("params", {}).get("workflow_id") == QWEN_EDIT_WORKFLOW:
+                    raise WorkflowError("请更新 ComfyUI 并重新启动 GPU，当前版本缺少节点: " + ", ".join(missing),
+                                        details={"missing_nodes": missing})
                 if "DrawingStudioH3Video" in missing:
                     raise WorkflowError("当前 GPU 缺少内置 H3 定帧导出节点，请在更新工作台后到机器页重启 ComfyUI",
                                         details={"missing_nodes": missing})
@@ -1118,7 +1127,7 @@ class Tasks:
                         errs.append(f"缺少节点 {node['class_type']}")
                         continue
                     for field, spec in metadata.get("input", {}).get("required", {}).items():
-                        if field not in node["inputs"]:
+                        if not has_node_input(node["inputs"], field, spec):
                             errs.append(f"{node_id}.{field} 缺少必填输入")
                     for group in ("required", "optional"):
                         for field, spec in metadata.get("input", {}).get(group, {}).items():

@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .drive import KINDS, MODEL_EXT
-from .workflows import H3_T4_WORKFLOW, H3_UPSCALERS, SEEDVR2_MODELS
+from .workflows import H3_T4_WORKFLOW, H3_UPSCALERS, QWEN_EDIT_WORKFLOW, SEEDVR2_MODELS
 
 DEFAULT_HF_ENDPOINT = 'https://huggingface.co'
 HF_MIRROR_ENDPOINT = 'https://hf-mirror.com'
@@ -83,6 +83,7 @@ def _build_catalog_models() -> list[dict]:
     # Keep the SFT checkpoint, text encoder and VAE together at the revision
     # used for the T4 reference renders. Existing Drive files are left alone.
     moss_revision = '2929efe3cdd506c0a430bcfca70a9a8d805cc095'
+    qwen21_revision = 'aacf31a6d48e707f352ecba714cee0680da3479b'
     items = [
         # --- Image: MOSS ---
         _entry(
@@ -580,6 +581,36 @@ def _build_catalog_models() -> list[dict]:
             tags=['rife', 'video', 'vfi'],
         ),
 
+        _entry(
+            'qwen-image-2.1-turbo-int8', 'Qwen Image 2.1 Turbo (INT8 ConvRot)',
+            'qwen_image_2.1_turbo_int8_convrot.safetensors', 'diffusion_models', 'image', 'Qwen Image 2.1',
+            repo_id='Comfy-Org/Qwen-Image-2.1',
+            repo_path='diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors',
+            revision=qwen21_revision,
+            sha256='8144a0182964aa8403ad6dbc011db837304167d235161b9aabaa8532e967314c',
+            approx_gb=7.26,
+            tags=['qwen-image-2.1', 'edit', 'turbo'],
+        ),
+        _entry(
+            'qwen3vl-8b-int8-convrot', 'Qwen3-VL 8B (INT8 ConvRot)',
+            'qwen3vl_8b_int8_convrot.safetensors', 'text_encoders', 'image', 'Qwen Image 2.1',
+            repo_id='Comfy-Org/Qwen-Image-2.1',
+            repo_path='text_encoders/qwen3vl_8b_int8_convrot.safetensors',
+            revision=qwen21_revision,
+            sha256='8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f',
+            approx_gb=9.35,
+            tags=['qwen-image-2.1', 'edit', 'turbo'],
+        ),
+        _entry(
+            'qwen-image-2.1-vae', 'Qwen Image 2.1 VAE (BF16)',
+            'qwen_image_2.1_vae_bf16.safetensors', 'vae', 'image', 'Qwen Image 2.1',
+            repo_id='Comfy-Org/Qwen-Image-2.1',
+            repo_path='vae/qwen_image_2.1_vae_bf16.safetensors',
+            revision=qwen21_revision,
+            sha256='bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9',
+            approx_gb=0.68,
+            tags=['qwen-image-2.1', 'edit', 'turbo'],
+        ),
         # --- LLM: Qwen4 NInfer (L4 & G4), Essay Humanizer v2.0, Qwen3.8-27B ---
         _entry(
             'qwen4-heretic-v2-iq4xs-ninfer',
@@ -768,6 +799,13 @@ MODEL_PACKS = [
         'category': 'image',
         'description': 'MOSS Base BF16 底模 + Qwen3.5-9B + FLUX.2 VAE，适配全部 MOSS Civitai 画风 LoRA。',
         'model_ids': ['moss-image-base-bf16', 'qwen3.5-9b-int8-convrot', 'flux2-vae'],
+    },
+    {
+        'id': QWEN_EDIT_WORKFLOW,
+        'name': 'Qwen Image 2.1 Turbo 指令编辑',
+        'category': 'image',
+        'description': '八步图像编辑，含 INT8 底模、Qwen3-VL 8B 和 2.1 专用 VAE，约 17.3 GB。',
+        'model_ids': ['qwen-image-2.1-turbo-int8', 'qwen3vl-8b-int8-convrot', 'qwen-image-2.1-vae'],
     },
     {
         'id': 'anima-base',

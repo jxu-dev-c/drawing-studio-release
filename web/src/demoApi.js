@@ -1,4 +1,4 @@
-import { createInitialDemoState, makeDemoArtworkSvg } from './demoData.js';
+import { createInitialDemoState, makeDemoArtworkSvg, qwenEditModels } from './demoData.js';
 import { UNASSIGNED_PROJECT } from './galleryPagination.js';
 import { isVideoTask, taskTypeBadge } from './taskData.js';
 
@@ -626,6 +626,7 @@ export async function demoApi(rawPath, options = {}) {
   if (path === '/api/models/catalog') {
     const installedSet = new Set(state.models.map(m => m.filename || m.name));
     const demoCat = [
+      ...qwenEditModels,
       { id: 'moss-sft-4step-lora', name: 'MOSS SFT · 四步蒸馏 LoRA', filename: 'moss_sft_4step_rank_64_lora_comfyui.safetensors', kind: 'loras', category: 'image', approx_gb: 0.55, notes: '配合 T4 四步工作流使用' },
       { id: 'moss-image-sft-int8', name: 'MOSS Image SFT (INT8)', filename: 'moss_image_sft_int8_convrot.safetensors', kind: 'diffusion_models', category: 'image', approx_gb: 5.04, notes: 'MOSS 主力底模' },
       { id: 'qwen3.5-9b-int8-convrot', name: 'Qwen3.5-9B Encoder (INT8)', filename: 'qwen3.5_9b_int8_convrot.safetensors', kind: 'text_encoders', category: 'image', approx_gb: 9.08, notes: 'MOSS 文本编码器' },
@@ -638,6 +639,7 @@ export async function demoApi(rawPath, options = {}) {
       { id: 'essay-humanizer-v2-9b-q4', name: 'Essay Humanizer v2.0 9B Q4_K_M', filename: 'Qwen3.5-9B-Base.Q4_K_M.gguf', kind: 'llm', category: 'llm', approx_gb: 5.83, notes: '9B 去 AI 味版本' },
     ].map(m => ({ ...m, installed: installedSet.has(m.filename) }));
     const packs = [
+      { id: 'qwen-image-21-edit', name: 'Qwen Image 2.1 Turbo 指令编辑', category: 'image', description: '八步图像编辑', model_ids: qwenEditModels.map(m => m.id), total_gb: 17.29, missing_count: 0 },
       { id: 'moss-sft', name: 'MOSS SFT 入门套装', category: 'image', description: 'MOSS SFT INT8 + Qwen3.5-9B + FLUX.2 VAE', model_ids: ['moss-image-sft-int8', 'qwen3.5-9b-int8-convrot', 'flux2-vae'], total_gb: 14.43, missing_count: 0 },
       { id: 'moss-sft-4step', name: 'MOSS SFT 四步蒸馏套装', category: 'image', description: '标准套装与四步 LoRA', model_ids: ['moss-image-sft-int8', 'qwen3.5-9b-int8-convrot', 'flux2-vae', 'moss-sft-4step-lora'], total_gb: 14.98, missing_count: 0 },
       { id: 'qwen4-l4-ninfer', name: 'Qwen4-35B-A3B L4 256K NInfer', category: 'llm', description: 'Heretic V2 IQ4_XS + Engram IQ4_NL (~147 tok/s)', model_ids: ['qwen4-heretic-v2-iq4xs-ninfer', 'qwen4-engram-iq4nl-ninfer'], total_gb: 33.48, missing_count: 2 },
@@ -648,6 +650,9 @@ export async function demoApi(rawPath, options = {}) {
       packs,
       active_colab_ready: { draw_ready: state.runtime.state === 'ready', llm_ready: state.llmRuntime.state === 'ready' },
     };
+  }
+  if (path === '/api/models/workflow-missing/qwen-image-21-edit') {
+    return { already_installed: clone(qwenEditModels), downloadable: [], manual: [] };
   }
   if (path.startsWith('/api/models/workflow-missing/')) {
     return { already_installed: [{ filename: 'moss_image_sft_int8_convrot.safetensors', kind: 'diffusion_models' }], downloadable: [], manual: [] };

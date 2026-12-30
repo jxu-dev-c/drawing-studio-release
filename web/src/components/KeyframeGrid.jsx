@@ -23,18 +23,21 @@ export default function KeyframeGrid({
   const [overIndex, setOverIndex] = useState(null);
   const [editingIndex, setEditingIndex] = useState(null);
 
-  const isRef = mode === 'ref';
+  const isEdit = mode === 'edit';
+  const isRef = isEdit || mode === 'ref';
   const isContinue = mode === 'continue';
-  const maxItems = 9;
+  const maxItems = isEdit ? 10 : 9;
   const minFrame = isContinue ? Number(continueFrames) || 5 : 0;
 
-  const title = isRef
+  const title = isEdit ? `原图与参考图 · ${items.length}/10` : isRef
     ? `参考图片 · ${items.length}/9`
     : isContinue
       ? `目标引导关键帧（可选） · ${items.length}/9`
       : `关键帧时间轴（路线 A） · ${items.length}/9`;
 
-  const hint = isRef
+  const hint = isEdit
+    ? '第一张是待编辑原图。可拖动调序，点「+P」插入图片编号。调整顺序后请核对指令中的编号。'
+    : isRef
     ? '九宫格排列，可拖拽或用箭头调序，点「+P」插入到提示词中。'
     : isContinue
       ? '开头已锁定源视频尾段；传 1 张图 = 目标尾帧，多张图 = 中途过渡 + 尾帧。'
@@ -83,7 +86,7 @@ export default function KeyframeGrid({
           const frameIdx = indices[index] ?? 0;
           const role = isRef ? `Picture ${index + 1}` : keyframeRole(frameIdx, totalLength, isContinue);
           const timeStr = isRef ? '' : `${(frameIdx / 24).toFixed(1)}s`;
-          const shortBadge = isRef ? `P${index + 1}` : `#${index + 1} ${role} · ${timeStr}`;
+          const shortBadge = isEdit && index === 0 ? 'P1 · 原图' : isRef ? `P${index + 1}` : `#${index + 1} ${role} · ${timeStr}`;
           const isEditing = !isRef && editingIndex === index;
 
           return (
@@ -157,7 +160,7 @@ export default function KeyframeGrid({
                     type="button"
                     className="kf-action-pill"
                     onClick={() => onInsertTag?.(index)}
-                    title={`插入 <Picture ${index + 1}> 到提示词`}
+                    title={isEdit ? `插入 <image${index + 1}> 到编辑指令` : `插入 <Picture ${index + 1}> 到提示词`}
                   >
                     +P{index + 1}
                   </button>
@@ -197,7 +200,7 @@ export default function KeyframeGrid({
             <span>{uploading ? '上传中…' : '添加图片'}</span>
             <small>{items.length} / {maxItems}</small>
             <input
-              aria-label={isRef ? 'H3 参考图片' : 'H3 关键帧图片'}
+              aria-label={isEdit ? 'Qwen 原图与参考图' : isRef ? 'H3 参考图片' : 'H3 关键帧图片'}
               type="file"
               multiple
               accept="image/*"

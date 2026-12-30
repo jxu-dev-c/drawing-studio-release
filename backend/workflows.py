@@ -796,6 +796,14 @@ def normalize_seedvr2_params(p, *, is_video: bool):
     return normalized
 
 
+def has_node_input(inputs, field, spec):
+    """ComfyUI V3 autogrow groups are serialized as dotted input names."""
+    if field in inputs:
+        return True
+    return (isinstance(spec, (list, tuple)) and bool(spec) and spec[0] == "COMFY_AUTOGROW_V3"
+            and any(key.startswith(field + ".") for key in inputs))
+
+
 def combo_choices(spec):
     """Read legacy list enums and current COMBO/options schemas alike."""
     if not isinstance(spec, (list, tuple)) or not spec:
@@ -821,6 +829,7 @@ def parse_frame_interp(value):
 
 
 H3_VIDEO_NODES = ("MiniMaxH3ReferenceToVideo", "MiniMaxH3ImageToVideo")
+QWEN_EDIT_WORKFLOW = "qwen-image-21-edit"
 H3_T4_WORKFLOW = "h3-fl2va-keyframes-t4-int8"
 H3_UPSCALERS = {"anime": "realesr-animevideov3.pth", "live_action": "realesr-general-x4v3.pth"}
 
@@ -960,6 +969,36 @@ def apply_h3_frame_interp(prompt, interp):
         node["inputs"]["images"] = frames
         node["inputs"][fps_key] = container_fps
     return container_fps
+
+
+def _bind_qwen_edit(prompt, p):
+    # The first reference defines the output latent. Never fall back to text-to-image.
+    images = p.get("ref_images", [p["image"]] if p.get("image") else [])
+    if not isinstance(images, list) or not 1 <= len(images) <= 10:
+        raise WorkflowError("Qwen Image 2.1 需要 1–10 张图片，第一张为待编辑原图")
+    if any(not isinstance(v, str) or not v.strip() for v in images):
+        raise WorkflowError("请提供有效的原图和参考图路径")
+    if not isinstance(p["prompt"], str) or not p["prompt"].strip():
+        raise WorkflowError("请输入 Qwen Image 2.1 编辑指令")
+    resolution = p["edit_resolution"]
+    if type(resolution) is not int or resolution not in (512, 768, 1024, 1536, 2048):
+        raise WorkflowError("编辑分辨率须为 512、768、1024、1536 或 2048")
+    if p["batch_size"] != 1 or isinstance(p["batch_size"], bool):
+        raise WorkflowError("Qwen Image 2.1 每次编辑一张图片")
+    if p.get("mask"):
+        raise WorkflowError("此工作流不合成蒙版，请在原图上标注编辑区域或使用 SDXL 局部修复")
+    p["ref_images"] = [_path(v) for v in images]
+    p["image"] = p["ref_images"][0]
+    # Width and height are computed by Comfy from the first image, not the UI defaults.
+    for key in ("width", "height", "size"):
+        p.pop(key, None)
+    inputs = prompt["6"]["inputs"]
+    inputs.update(prompt=p["prompt"], resolution=resolution)
+    prompt["7"]["inputs"]["image"] = p["image"]
+    for index, path in enumerate(p["ref_images"][1:], 2):
+        node = f"qwen_ref_{index}"
+        prompt[node] = {"class_type": "LoadImage", "inputs": {"image": path}}
+        inputs[f"images.image_{index}"] = [node, 0]
 
 
 class WorkflowStore:
@@ -1205,7 +1244,9 @@ class WorkflowStore:
             for key in ("duration_seconds", "fps", "length", "actual_duration_seconds", "frame_interp", "output_fps", "video_crf"):
                 p.pop(key, None)
         if not h3_nodes:
-            for key in ("ref_images", "keyframes", "keyframe_frames", "continue_frames", "h3_output_frames", "h3_output_resolution", "h3_style"):
+            if ident != QWEN_EDIT_WORKFLOW:
+                p.pop("ref_images", None)
+            for key in ("keyframes", "keyframe_frames", "continue_frames", "h3_output_frames", "h3_output_resolution", "h3_style"):
                 p.pop(key, None)
             has_load_video = any(n.get("class_type") == "LoadVideo" for n in record.get("workflow", {}).values())
             if p["mode"] != "video_seedvr2" and not has_load_video:
@@ -1294,6 +1335,15 @@ class WorkflowStore:
                 if not math.isfinite(shift_val) or shift_val < 0.0 or shift_val > 100.0:
                     raise WorkflowError("Shift 须在 0 到 100 之间")
                 p["shift"] = shift_val
+        if ident == QWEN_EDIT_WORKFLOW:
+            fixed = {"steps": 8, "cfg": 1.0, "sampler": "euler", "scheduler": "manual",
+                     "negative_prompt": "", "denoise": 1.0}
+            for key, value in fixed.items():
+                if isinstance(p.get(key), bool) or p.get(key) not in (None, "", value):
+                    raise WorkflowError(f"Qwen Image 2.1 Turbo 固定 {key}={value!r}")
+            if p.get("loras") or "shift" in p or p.get("sampler_name") not in (None, "", "euler"):
+                raise WorkflowError("Qwen Image 2.1 Turbo 使用固定采样参数，不支持附加 LoRA 或 Shift")
+            p.update(fixed)
         if ident == "moss-sft-4step":
             # BasicGuider has no negative branch. Its schedule comes from
             # ManualSigmas, so a KSampler override cannot be honored here.
@@ -1359,6 +1409,8 @@ class WorkflowStore:
                 for node in prompt.values():
                     if node.get("class_type") == "ModelSamplingAuraFlow" and isinstance(node.get("inputs"), dict) and "shift" in node["inputs"]:
                         node["inputs"]["shift"] = p["shift"]
+            if ident == QWEN_EDIT_WORKFLOW:
+                _bind_qwen_edit(prompt, p)
             # H3 controls work for every imported graph, including legacy manifests.
             # Apply the validated native values after arbitrary user mappings.
             for node_id, _ in h3_nodes:
@@ -1671,7 +1723,7 @@ class WorkflowStore:
             for node_id, node in prompt.items():
                 metadata = object_info[node["class_type"]]
                 for field, spec in metadata.get("input", {}).get("required", {}).items():
-                    if field not in node["inputs"]:
+                    if not has_node_input(node["inputs"], field, spec):
                         errors.append(f"{node_id}.{field} 缺少必填输入")
                 for group in ("required", "optional"):
                     for field, spec in metadata.get("input", {}).get(group, {}).items():

@@ -1,3 +1,4 @@
+import { QWEN_EDIT_WORKFLOW } from './defaultParams.js';
 // ComfyUI nodes_minimax_h3.py: temporal_shape uses 17k+5 frames at 24 fps.
 export const H3_VIDEO_NODES=['MiniMaxH3ReferenceToVideo','MiniMaxH3ImageToVideo'];
 export const H3_T4_WORKFLOW='h3-fl2va-keyframes-t4-int8';
@@ -168,9 +169,12 @@ export function videoPayload(params,workflow){
   next.free_gpu_before_run=next.free_gpu_before_run!==false;
   return next;
  }
+ // Qwen uses ordered image references too. Keep removing the other video fields.
+ const editing=(out.workflow||out.workflow_id||workflow?.id)===QWEN_EDIT_WORKFLOW;
  // Leave unrelated video workflows alone; strip stale H3 state from image jobs.
  if(!Object.values(workflow?.workflow||{}).some(n=>['CreateVideo','SaveVideo','VHS_VideoCombine'].includes(n.class_type))){
-  for(const key of ['duration_seconds','fps','length','actual_duration_seconds','ref_images','keyframes','keyframe_frames','source_video','source_video_id','continue_frames','frame_interp','output_fps','video_crf'])delete out[key];
+  if(!editing)delete out.ref_images;
+  for(const key of ['duration_seconds','fps','length','actual_duration_seconds','keyframes','keyframe_frames','source_video','source_video_id','continue_frames','frame_interp','output_fps','video_crf'])delete out[key];
  }
  return out;
 }
