@@ -29,7 +29,7 @@ import {
   workflowSupportsLora,
   collectMissingWorkflowModels,
 } from '../taskData';
-import { defaultParams } from '../defaultParams';
+import { defaultParams, QWEN_EDIT_WORKFLOW } from '../defaultParams';
 import { containsMixedPrompt, parsePromptText } from '../promptParser';
 import {
   snap16,
@@ -158,13 +158,14 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
     }));
 
   const selectedWorkflow = workflows.find(w => w.id === (p.workflow || p.workflow_id));
+  const isQwenEdit = selectedWorkflow?.id === QWEN_EDIT_WORKFLOW;
   const isMoss4Step = selectedWorkflow?.id === 'moss-sft-4step';
   const hasCustomWorkflow = !!selectedWorkflow?.workflow;
   const videoMode = h3Mode(selectedWorkflow);
   const isH3Video = !!videoMode;
-  const tab = isMoss4Step || isH3Video ? 'prompt' : promptTab;
+  const tab = isQwenEdit || isMoss4Step || isH3Video ? 'prompt' : promptTab;
   const isH3T4 = selectedWorkflow?.id === H3_T4_WORKFLOW;
-  const fixedSampling = isMoss4Step || isH3T4;
+  const fixedSampling = isMoss4Step || isH3T4 || isQwenEdit;
   const isVideoRefine = p.mode === 'video_seedvr2' || (p.workflow || p.workflow_id) === 'video-seedvr2';
   const isImageSeedvr2 = !isVideoRefine && (p.mode === 'seedvr2' || (p.workflow || p.workflow_id) === 'seedvr2');
   const isAnySeedvr2 = isVideoRefine || isImageSeedvr2;
@@ -182,7 +183,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
   const outputFrames = timing?.h3_output_frames;
   const timelineLength = outputFrames || timing?.length || 124;
   const nativeSizes = isH3T4 ? t4VideoResolutions : videoResolutions;
-  const refs = videoMode === 'ref' ? h3References(p) : [];
+  const refs = isQwenEdit || videoMode === 'ref' ? h3References(p) : [];
   const kfs = (videoMode === 'keyframes' || videoMode === 'continue') ? h3Keyframes(p, videoMode === 'continue') : [];
   const kfIndices =
     (videoMode === 'keyframes' || videoMode === 'continue') && timing
@@ -211,6 +212,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
     if (!id) {
       beforeFourStep.current = null;
       setParams(o => {
+        if ((o.workflow || o.workflow_id) === QWEN_EDIT_WORKFLOW) return { ...defaultParams, project: o.project };
         const next = { ...defaultParams, ...detachMossFourStep(o), project: o.project || '', workflow: '', workflow_id: '' };
         if (next.mode === 'custom') next.mode = 'txt2img';
         for (const key of ['duration_seconds', 'length', 'fps', 'actual_duration_seconds', 'ref_images', 'keyframes', 'keyframe_frames', 'source_video', 'source_video_id', 'continue_frames', 'frame_interp', 'output_fps', 'h3_output_frames', 'h3_output_resolution', 'h3_style']) {
@@ -387,6 +389,8 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
 
   const generate = async () => {
     if (uploadLock.current || uploading || busy) return;
+    if (isQwenEdit && !refs.length) return setError('请先上传待编辑的原图');
+    if (isQwenEdit && !p.prompt?.trim()) return setError('请输入编辑指令');
     const submissionPayload = { ...p, loras: p.loras.map(l => ({ ...l })), upscale: { ...p.upscale } };
     const depCheck = collectMissingWorkflowModels(selectedWorkflow, submissionPayload, models);
     if (admin && runtime?.state === 'ready' && (depCheck.missingSynced.length > 0 || depCheck.unindexed.length > 0)) {
@@ -436,10 +440,11 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
   const uploadReferences = async files => {
     if (uploadLock.current || !files.length) return;
     const epoch = workflowEpoch.current;
-    const capacity = 9 - refs.length;
+    const limit = isQwenEdit ? 10 : 9;
+    const capacity = limit - refs.length;
     const accepted = [...files].slice(0, Math.max(0, capacity));
     const failed = [];
-    if (files.length > capacity) failed.push('最多 9 张，超出部分未上传');
+    if (files.length > capacity) failed.push(`最多 ${limit} 张，超出部分未上传`);
     uploadLock.current = true;
     setUploading('ref_images');
     setError('');
@@ -449,7 +454,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
           const data = await upload(file);
           const path = data.path || data.id;
           if (!path) throw Error('上传未返回图片路径');
-          if (epoch === workflowEpoch.current) setParams(old => ({ ...old, ref_images: [...h3References(old), path].slice(0, 9) }));
+          if (epoch === workflowEpoch.current) setParams(old => ({ ...old, ref_images: [...h3References(old), path].slice(0, limit) }));
         } catch (e) {
           failed.push(`${file.name}：${e.message}`);
         }
@@ -593,7 +598,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
   const isMossBaseModel = !selectedWorkflow && mossVariant !== null;
   const hasAuraFlowShift = !isMoss4Step && (workflowHasShift(selectedWorkflow) || isMossBaseModel || (p.shift !== undefined && p.shift !== ''));
   const mossWarnings = !isH3Video && !isVideoRefine && !isMoss4Step ? getMossParamWarnings(mossVariant, p) : [];
-  const isLayoutPrompt = !isH3Video && !isVideoRefine && isMossLayoutPrompt(p.prompt);
+  const isLayoutPrompt = !isQwenEdit && !isH3Video && !isVideoRefine && isMossLayoutPrompt(p.prompt);
   const parsedLayout = isLayoutPrompt ? parseMossLayoutPrompt(p.prompt, p.width, p.height) : null;
   const mossLoraSum = activeLoras.reduce((sum, l) => sum + (Number.isFinite(Number(l.strength)) ? Math.abs(Number(l.strength)) : 0), 0);
   const hasMossBaseWorkflow = workflows.some(w => w.id === 'moss-base');
@@ -655,7 +660,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
 
   const generateLabel = busy
     ? '正在提交…'
-    : isVideoRefine
+    : isQwenEdit ? '开始编辑' : isVideoRefine
       ? `开始视频精修（→ ${p.resolution || 1080}p · ${shortSeedVR2ModelName(p.dit_model)} · CRF ${p.video_crf ?? 15}）`
       : isImageSeedvr2
         ? `开始单图精修（→ ${p.resolution || 2560}px · ${shortSeedVR2ModelName(p.dit_model)}）`
@@ -854,7 +859,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
             )}
 
             {/* Image generation sub-mode selector */}
-            {scene === 'image' && (
+            {scene === 'image' && !isQwenEdit && (
               <label className="mode-row" style={{ marginTop: '10px' }}>
                 <span>生成模式</span>
                 <select aria-label="生成模式" value={p.mode} onChange={e => { workflowEpoch.current++; set('mode', e.target.value); }}>
@@ -925,7 +930,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                   <span className="truncate" title={currentModel?.name || p.model}>
                     {frozenGraph ? '工作流绑定模型' : cleanModelName(currentModel?.name || p.model) || '选择基础模型'}
                   </span>
-                  <span className="lora-count">{fixedSampling ? '固定蒸馏 LoRA' : `LoRA × ${activeLoras.length}`}</span>
+                  <span className="lora-count">{isQwenEdit ? 'Turbo · 8 步' : fixedSampling ? '固定蒸馏 LoRA' : `LoRA × ${activeLoras.length}`}</span>
                 </span>
               }
               memory="draw-model"
@@ -1162,10 +1167,10 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
             </Section>
           )}
 
-          {/* 3x3 Nine-Grid Reference / Keyframes */}
-          {videoMode === 'ref' && (
+          {/* Ordered references and video keyframes */}
+          {(isQwenEdit || videoMode === 'ref') && (
             <KeyframeGrid
-              mode="ref"
+              mode={isQwenEdit ? 'edit' : 'ref'}
               items={refs}
               uploading={!!uploading}
               onUpload={uploadReferences}
@@ -1173,7 +1178,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
               onRemove={idx => set('ref_images', refs.filter((_, n) => n !== idx))}
               onClear={() => set('ref_images', [])}
               onInsertTag={idx => {
-                setParams(old => ({ ...old, prompt: old.prompt + (old.prompt ? ' ' : '') + `<Picture ${idx + 1}>` }));
+                setParams(old => ({ ...old, prompt: old.prompt + (old.prompt ? ' ' : '') + (isQwenEdit ? `<image${idx + 1}>` : `<Picture ${idx + 1}>`) }));
                 setTab('prompt');
               }}
             />
@@ -1200,10 +1205,10 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
           {/* Prompt Editor (not shown for SeedVR2 refine) */}
           {!isAnySeedvr2 && (
             <Section
-              title={isH3Video ? '视频运镜与音效提示词' : '提示词'}
+              title={isQwenEdit ? '编辑指令' : isH3Video ? '视频运镜与音效提示词' : '提示词'}
               action={
                 <div className="row" style={{ gap: '4px' }}>
-                  {!isH3Video && (
+                  {!isH3Video && !isQwenEdit && (
                     <Button className="mini-btn" onClick={() => setLayoutModalOpen(true)} title="MOSS 原生 JSON 像素坐标排版编辑器">
                       <LayoutGrid size={14} />
                       坐标排版
@@ -1214,16 +1219,16 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                 </div>
               }
             >
-              <div className="tabs">
+              {!isQwenEdit && <div className="tabs">
                 <button type="button" className={tab === 'prompt' ? 'active' : ''} onClick={() => setTab('prompt')}>正向提示词</button>
-                {!isH3Video && !isMoss4Step && (
+                {!isH3Video && !fixedSampling && (
                   <button type="button" className={tab === 'negative_prompt' ? 'active' : ''} onClick={() => setTab('negative_prompt')}>负向提示词</button>
                 )}
-              </div>
+              </div>}
               <textarea
                 className="prompt"
-                aria-label={tab === 'prompt' ? '正向提示词' : '负向提示词'}
-                placeholder={isH3Video ? '描述镜头运动、动作过渡；可用换行加 Audio: 描述背景声效…' : tab === 'prompt' ? '描述你想画的内容…' : '不希望出现的内容…'}
+                aria-label={isQwenEdit ? '编辑指令' : tab === 'prompt' ? '正向提示词' : '负向提示词'}
+                placeholder={isQwenEdit ? '例如，把 <image1> 中的外套换成 <image2> 中的款式，保持人物和背景不变。' : isH3Video ? '描述镜头运动、动作过渡；可用换行加 Audio: 描述背景声效…' : tab === 'prompt' ? '描述你想画的内容…' : '不希望出现的内容…'}
                 value={p[tab] || ''}
                 onChange={e => set(tab, e.target.value)}
               />
@@ -1302,7 +1307,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                     </Button>
                   </div>
                 )}
-              {!isH3Video && !isMoss4Step && tab === 'prompt' && containsMixedPrompt(p.prompt) && (
+              {!isH3Video && !fixedSampling && tab === 'prompt' && containsMixedPrompt(p.prompt) && (
                 <div className="row between small" style={{ marginTop: '6px', padding: '6px 10px', background: 'var(--subtle)', borderRadius: '6px' }}>
                   <span className="muted">检测到文本含正负提示词标记</span>
                   <button
@@ -1409,7 +1414,16 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                 </>
               )}
 
-              {isH3Video ? (
+              {isQwenEdit ? (
+                <div className="stack">
+                  <Field label="编辑分辨率（保持首图比例）">
+                    <select aria-label="编辑分辨率" value={p.edit_resolution} onChange={e => set('edit_resolution', Number(e.target.value))}>
+                      {[512, 768, 1024, 1536, 2048].map(n => <option key={n} value={n}>约 {(n * n / 1e6).toFixed(2)} MP（{n}²）</option>)}
+                    </select>
+                  </Field>
+                  <p className="muted small">Turbo 固定 8 步，每次输出 1 张。T4 建议先用单图 1024²，显存不足时减少参考图或降低分辨率。</p>
+                </div>
+              ) : isH3Video ? (
                 <div className="chips compact" style={{ marginTop: '10px' }}>
                   {[
                     ['横屏', ...videoOrientation(p.width, p.height)],
@@ -1532,12 +1546,14 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
               )}
 
               <div className="grid-two">
-                <span data-video-width>
-                  <NumberField label={outputFrames ? '原生宽度' : '宽度'} value={p.width} min={isH3Video ? 32 : undefined} max={isH3Video ? 16384 : undefined} step={isH3Video ? 32 : undefined} onChange={v => set('width', v)} />
-                </span>
-                <NumberField label={outputFrames ? '原生高度' : '高度'} value={p.height} min={isH3Video ? 32 : undefined} max={isH3Video ? 16384 : undefined} step={isH3Video ? 32 : undefined} onChange={v => set('height', v)} />
+                {!isQwenEdit && (<>
+                  <span data-video-width>
+                    <NumberField label={outputFrames ? '原生宽度' : '宽度'} value={p.width} min={isH3Video ? 32 : undefined} max={isH3Video ? 16384 : undefined} step={isH3Video ? 32 : undefined} onChange={v => set('width', v)} />
+                  </span>
+                  <NumberField label={outputFrames ? '原生高度' : '高度'} value={p.height} min={isH3Video ? 32 : undefined} max={isH3Video ? 16384 : undefined} step={isH3Video ? 32 : undefined} onChange={v => set('height', v)} />
+                </>)}
                 {!fixedSampling && <NumberField label="采样步数 Steps" value={p.steps} onChange={v => set('steps', v)} />}
-                {!isH3Video && !isMoss4Step && <NumberField label="引导系数 CFG" value={p.cfg} onChange={v => set('cfg', v)} />}
+                {!isH3Video && !fixedSampling && <NumberField label="引导系数 CFG" value={p.cfg} onChange={v => set('cfg', v)} />}
                 {!isH3Video && hasAuraFlowShift && (
                   <NumberField
                     label={mossVariant === 'base' ? '流调度 Shift（Base 建议 4.5~5.5）' : mossVariant === 'sft' ? '流调度 Shift（SFT 建议 3.2~3.8）' : '流调度 Shift'}
@@ -1551,7 +1567,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
                 {!isH3Video && hasMappedDenoise && p.mode !== 'img2img' && p.mode !== 'inpaint' && (
                   <NumberField label="二采重绘 Denoise" min={0} max={1} step={0.05} value={p.denoise} onChange={v => set('denoise', v)} />
                 )}
-                {!isH3Video && <NumberField label="生成张数" value={p.n} min={1} max={16} onChange={v => set('n', v)} />}
+                {!isH3Video && !isQwenEdit && <NumberField label="生成张数" value={p.n} min={1} max={16} onChange={v => set('n', v)} />}
                 <Field label="Seed（-1 随机）">
                   <div className="input-action">
                     <input type="number" step="1" value={p.seed} onChange={e => set('seed', e.target.value)} />
@@ -1587,7 +1603,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
             </Section>
           )}
 
-          {!isAnySeedvr2 && (!isH3Video || errors.workflows) && (
+          {!isQwenEdit && !isAnySeedvr2 && (!isH3Video || errors.workflows) && (
             <Fold title="高级参数与扩展">
               {!isH3Video && (
                 <>
@@ -1613,7 +1629,7 @@ export default function Draw({ admin, keepDrafts, params: p, setParams, models, 
             </Fold>
           )}
 
-          {!isAnyVideo && !isImageSeedvr2 && (
+          {!isQwenEdit && !isAnyVideo && !isImageSeedvr2 && (
             <Fold title="超分 / 高清修复">
               <Button onClick={() => setUpscaleOpen(true)}>
                 <Maximize2 size={16} />

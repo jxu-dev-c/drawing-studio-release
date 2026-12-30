@@ -147,3 +147,27 @@ test('four-step MOSS exposes its fixed sampling and only sends supported overrid
   assert.equal(inspectWorkflowModels(w, []).total, 4);
   assert.equal(classifyWorkflow(w).mossVariant, 'sft');
 });
+
+test('Qwen edit keeps ordered references through submission and drops video settings', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { workflowParams, workflowSupportsLora, inspectWorkflowModels } = await import('./taskData.js');
+  const { videoPayload } = await import('./h3Video.js');
+  const w = JSON.parse(await readFile(new URL('../../workflows/qwen-image-21-edit.json', import.meta.url), 'utf8'));
+  const params = workflowParams(w, []);
+  assert.deepEqual(params.ref_images, []);
+  assert.equal(params.edit_resolution, 1024);
+  assert.equal(params.steps, 8);
+  assert.equal(params.cfg, 1);
+  assert.equal(params.scheduler, 'manual');
+  assert.equal(workflowSupportsLora(w), false);
+  assert.equal(inspectWorkflowModels(w, []).total, 3);
+  assert.equal(classifyWorkflow(w).route, 'edit');
+  assert.match(workflowQuickSpec(w), /8步/);
+  const ref_images = ['first.png', 'other.png'];
+  const payload = videoPayload({ ...params, ref_images, duration_seconds: 4, source_video: 'old.mp4' }, w);
+  assert.deepEqual(payload.ref_images, ref_images);
+  assert.equal(payload.duration_seconds, undefined);
+  assert.equal(payload.source_video, undefined);
+  assert.equal(isVideoTask({ params: payload }), false);
+  assert.equal(videoPayload({ workflow_id: 'moss-base', ref_images }).ref_images, undefined);
+});

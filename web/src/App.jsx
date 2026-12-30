@@ -6,6 +6,7 @@ import Machine from './pages/Machine';
 import LlmStudio from './pages/LlmStudio';
 import { H3_T4_WORKFLOW, h3NativeSize, videoPayload } from './h3Video';
 import { workflowParams, formatCu, normalizeTasksResponse, upsertTaskList, validTasks, taskTitle, h3VariantMeta, cleanModelName } from './taskData';
+import { QWEN_EDIT_WORKFLOW } from './defaultParams';
 import Draw, { defaultParams } from './pages/Draw';
 import Models from './pages/Models';
 import Gallery from './pages/Gallery';
@@ -438,6 +439,11 @@ export default function App({ session, onLogout }) {
   };
 
   const useModel = m => {
+    if ((params.workflow || params.workflow_id) === QWEN_EDIT_WORKFLOW) {
+      navigate('draw');
+      setNotice('Qwen Image 2.1 编辑已绑定模型，请先切换工作流。');
+      return;
+    }
     if ((params.workflow || params.workflow_id) === H3_T4_WORKFLOW) {
       navigate('draw');
       setNotice('T4 两步工作流已绑定模型。可在视频参数中选择动漫或真人超分。');

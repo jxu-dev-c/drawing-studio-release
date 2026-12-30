@@ -1,6 +1,13 @@
 import demoWorkflows from './demoWorkflows.json' with { type: 'json' };
 import h3T4 from '../../workflows/h3-fl2va-keyframes-t4-int8.json' with { type: 'json' };
+import qwenEdit from '../../workflows/qwen-image-21-edit.json' with { type: 'json' };
 import mossFourStep from '../../workflows/moss-sft-4step.json' with { type: 'json' };
+
+export const qwenEditModels = [
+  { id: 'qwen-image-2.1-turbo-int8', name: 'Qwen Image 2.1 Turbo', kind: 'diffusion_models', filename: qwenEdit.workflow['1'].inputs.unet_name, approx_gb: 7.26 },
+  { id: 'qwen3vl-8b-int8-convrot', name: 'Qwen3-VL 8B INT8', kind: 'text_encoders', filename: qwenEdit.workflow['2'].inputs.clip_name, approx_gb: 9.35 },
+  { id: 'qwen-image-2.1-vae', name: 'Qwen Image 2.1 VAE', kind: 'vae', filename: qwenEdit.workflow['3'].inputs.vae_name, approx_gb: 0.68 },
+].map(m => ({ ...m, family: 'Qwen Image 2.1', category: 'image' }));
 
 const PALETTES = {
   twilight: { bg1: '#14182b', bg2: '#2d2159', accent: '#f59e0b', sub: '#38bdf8', ink: '#f8fafc' },
@@ -148,7 +155,7 @@ function makeGalleryItem({
 export function createInitialDemoState(baseUrl = '/') {
   const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
 
-  const workflows = structuredClone([...demoWorkflows.filter(w => ![mossFourStep.id, h3T4.id].includes(w.id)), mossFourStep, h3T4]);
+  const workflows = structuredClone([...demoWorkflows.filter(w => ![mossFourStep.id, h3T4.id, qwenEdit.id].includes(w.id)), mossFourStep, h3T4, qwenEdit]);
 
   const models = [
     {
@@ -314,6 +321,7 @@ export function createInitialDemoState(baseUrl = '/') {
       trigger_words: ['hsr cg illustration', 'luminous rim light'],
       tags: ['Anima', 'Civitai', 'Illustration'],
     },
+    ...qwenEditModels.map(m => ({ ...m, size: m.approx_gb * 1e9, status: 'ready', installed_in_comfy: true })),
     {
       id: 'qwen35-9b-int8',
       name: 'Qwen 3.5 9B Text Encoder (INT8)',

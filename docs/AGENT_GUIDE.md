@@ -14,7 +14,7 @@ DRAWING_API_KEY   # 以 ds- 开头，放在 Authorization: Bearer 请求头中
 1. **GPU 平时是关的，你不能开机。** 图片任务会排队，开机后自动开始。看到 `waiting_for_gpu` 时告诉用户“已排队，等待开机”，记下任务 id，不要重复提交。
 2. **优先用 `POST /api/tasks`。** 它立即返回任务 id。`/v1/images` 会占住连接，适合 GPU 已开机时出一两张图。
 3. **优先指定 `workflow_id`，而不是 `model`。** 工作流带有调好的采样参数。只给 `model` 会使用通用参数，效果可能较差。
-4. **这是扩散模型，不是 GPT Image。** 它不会改写提示词，也不能按“把帽子改成红色”这样的指令改图。
+4. **按任务选择提示词。** 常规图生图描述成品。按指令改图时使用 `qwen-image-21-edit`，直接描述要修改和保留的内容。
 5. **每次提交都带 `Idempotency-Key`。** 除了 OpenAI SDK 的自动重试，GPU 开机时重复发送相同请求会再生成一次。
 
 ## 推荐流程
@@ -96,7 +96,9 @@ image = client.images.generate(
 
 ## 改图
 
-`images.edit` 是图生图，不是按指令编辑：
+**指令编辑**用 `POST /api/tasks`，指定 `workflow_id` 为 `qwen-image-21-edit`。先上传素材，按顺序将 1–10 个上传路径放进 `ref_images`。首图是原图，后面是参考图。例如「把 <image1> 中的帽子换成 <image2> 的款式，保持脸部和光线不变」。每次一张，省略采样设置、负向词、LoRA 和蒙版。见 [API 示例](API.md#qwen-image-21-turbo-指令编辑)。
+
+**常规图生图和局部修复**使用默认的 `images.edit` 流程。
 
 - **提示词要描述整张成品图**，而不是描述改动。写“戴红帽子的女孩，水彩”，不要写“把帽子改成红色”。
 - `denoise` 控制改动幅度，默认 0.65。0.3 左右保留构图，0.8 以上接近重画。
