@@ -13,6 +13,46 @@ export DRAWING_API="https://api.example.org"
 export DRAWING_API_KEY="ds-..."
 ```
 
+## 工作流目录
+
+Agent 用 `GET /api/workflow-catalog` 选型，已知工作流 ID 可直接提交。这个只读接口沿用 API Key 认证。首页优先返回常用工作流和简短参数提示，不包含节点图。原有 `GET /api/workflows` 完整列表与 `GET /api/workflows/{id}` 详情保持不变。
+
+```sh
+# 首次查看常用工作流
+curl -fsS "$DRAWING_API/api/workflow-catalog" -H "Authorization: Bearer $DRAWING_API_KEY"
+
+# 限定在视频组，查找支持尾段续写的 INT8 版本
+curl -fsSG "$DRAWING_API/api/workflow-catalog" -H "Authorization: Bearer $DRAWING_API_KEY" \
+  --data-urlencode 'group=video' --data-urlencode 'q=续写 INT8'
+```
+
+- `items` 默认每页最多 8 条。将选中的 `id` 作为 `POST /api/tasks` 的 `workflow_id`。常用项提供 `usage`，标有 `requires_import: true` 的项需要管理员先导入。目录不检查 GPU 或模型就绪状态。
+- 无筛选的首页返回 `groups` 及各组数量，还有 `browse`、`search`、`detail` 路径模板。按返回的组名传 `group`，默认有 `image`（文生图）、`style`（画风及组合）、`edit`（编辑）、`video`（视频生成）、`upscale`（放大及精修）或 `custom`（未归类）。空组省略。
+- `q` 最多 128 个字符，按 ID、名称、组名、用途及预设关键词做大小写不敏感的子串匹配。用空格分隔的词需全部命中，完整 ID 优先。搜索覆盖目录中所有可见工作流，可与 `group` 组合。只传短关键词，例如 `换装` 或 `mask`。
+- `total` 是匹配总数。需要更多结果时，直接请求同一 API 域名下的 `next` 相对路径并携带原密钥，筛选条件已保留。`next` 为 `null` 表示没有下一页。无匹配返回空数组。
+
+### 配置 Agent 看到的工作流
+
+[默认配置](../backend/workflow_catalog.json) 随版本发布。要保留本机设置，在数据目录新建 `workflow_catalog.json`，只写需要覆盖的字段。开发环境默认用 `data/workflow_catalog.json`，macOS 服务用 `/Library/DrawingStudio/data/workflow_catalog.json`，Docker 容器内用 `/data/workflow_catalog.json`。如设置了 `DRAWING_DATA`，以该目录为准。保存后下次查询生效，移除本地文件即可恢复默认。
+
+例如，导入 ID 为 `next-image` 的新工作流后，只推荐它和一个编辑工作流，同时隐藏旧预设。
+
+```json
+{
+  "featured": ["next-image", "qwen-image-21-edit"],
+  "hidden": ["supir", "moss-civitai-*"],
+  "workflows": {
+    "next-image": {"group": "image", "usage": "快速文生图，传 prompt", "keywords": "预览 草稿 draft"}
+  }
+}
+```
+
+- `featured` 按 ID 顺序指定首页。未列出的工作流折叠起来，仍能通过搜索、分组或翻页找到。未安装的 ID 会跳过，也不会自动补入其他项。设为 `[]` 时首页只显示分组和导航。
+- `hidden` 从目录、搜索和计数里排除指定 ID，支持用 `*` 匹配一批工作流。隐藏优先于置顶。该设置仅用于发现，不限制访问，UI、原列表、详情和按 ID 提交均保持不变。
+- `featured` 和 `hidden` 各自整表替换。可选的 `page_size` 取 1–50，超出首页容量的推荐项在后续页中展示。
+- `workflows` 按相同的键逐字段覆盖默认值。匹配时先取精确 ID，再按配置顺序取第一条命中的 `*` 规则。新规则须提供 `group`（1–32 个字符），`usage` 和 `keywords` 可选。未匹配规则的工作流归入 `custom`。配置只描述已安装的工作流，不会安装模型或导入工作流。
+- 只填写可公开给 Agent 的内容。JSON 或字段校验失败时目录返回 503，修复后重新查询即可。
+
 ## 异步生图（推荐）
 
 适合所有任务。视频和耗时较长的任务只用这种方式。
@@ -39,7 +79,7 @@ curl -sSo result.png "DOWNLOAD_URL"
 
 - `download_url` 一小时内有效。过期后重新查询任务即可获得新链接。拿到链接的人都能下载，请勿公开。
 - `Idempotency-Key` 是自定义的唯一名称。网络中断后用相同名称和内容重试，会返回原任务，24 小时内不会重复生成。想再生成一次时换一个名称。
-- `GET /api/workflows` 列出工作流，`GET /api/models` 列出模型，`GET /api/availability` 查看 GPU 是否就绪。
+- `GET /api/workflow-catalog` 查找工作流，`GET /api/models` 列出模型，`GET /api/availability` 查看 GPU 是否就绪。
 - 任务的 `waiting_for_gpu` 为 `true` 时，表示正在等待开机。此时请改为每隔几分钟查询一次，不要重复提交。
 - 撤销密钥会取消它所有未完成的任务。
 - 使用素材时，先以表单字段 `file` 上传到 `POST /api/uploads`，再把返回的 `path` 作为 `input_image` 提交，并设置 `"mode": "img2img"`。单次上传不超过 100 MB。
@@ -123,6 +163,7 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
 | 429 | `daily_limit_reached` | 今天的用量已达上限，UTC 零点后恢复，不要重试 |
 | 429 | `rate_limited`、`too_many_concurrent_requests`、`too_many_active_tasks` | 按 `Retry-After` 等待 |
 | 500 | `generation_failed` | 任务失败，修改参数后换一个 `Idempotency-Key` |
+| 503 | `invalid_workflow_catalog` | 请管理员检查工作流目录配置，修复前暂停查询目录 |
 | 503 | `llm_not_ready`、`storage_full` | LLM 的 GPU 未开机，或磁盘空间不足，请联系管理员 |
 
 每个密钥每分钟最多 120 次请求，同时处理 8 个请求，最多有 4 个未完成的任务，每个任务最多 10 张图。每个密钥每天（UTC）最多 500 个任务、上传 5 GB。
@@ -133,10 +174,22 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
 
 ## 给大模型使用的工具定义
 
-把下面两个函数接到上述第 1、2 步。提示大模型：提交后每隔几秒查询，直到 `done` 为 `true`；`waiting_for_gpu` 为 `true` 时，告诉用户任务已排队、开机后会自动开始，不要重复提交。
+以下示例用于查找工作流、提交文生图和查询任务。提交后每隔几秒查询，直到 `done` 为 `true`。当 `waiting_for_gpu` 为 `true` 时，告诉用户任务已排队、开机后会自动开始，不要重复提交。
 
 ```json
 [
+  {
+    "name": "find_workflows",
+    "description": "GET /api/workflow-catalog. Skip when you know the workflow ID. Use short keywords, then pick an items[].id. Follow next only if needed.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "q": {"type": "string", "maxLength": 128, "description": "All space-separated keywords must match. Do not send private prompts."},
+        "group": {"type": "string", "maxLength": 32, "description": "Optional group name from the catalog’s groups."},
+        "offset": {"type": "integer", "minimum": 0, "description": "For another page use the offset in next and keep q and group."}
+      }
+    }
+  },
   {
     "name": "submit_image",
     "description": "Start generating an image. Returns a task with an id. Calls POST /api/tasks.",
@@ -144,7 +197,7 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
       "type": "object",
       "properties": {
         "prompt": {"type": "string", "description": "What to draw, in English."},
-        "workflow_id": {"type": "string", "description": "An id from GET /api/workflows, for example moss-sft."},
+        "workflow_id": {"type": "string", "description": "A text-to-image ID from find_workflows, for example moss-sft."},
         "width": {"type": "integer", "description": "Pixels, a multiple of 16."},
         "height": {"type": "integer", "description": "Pixels, a multiple of 16."}
       },
