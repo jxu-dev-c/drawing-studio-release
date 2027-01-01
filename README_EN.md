@@ -267,7 +267,11 @@ result = client.images.generate(
 export DRAWING_URL="http://127.0.0.1:8790"
 export DRAWING_API_KEY="ds-your-api-key"
 
-# The download and deploy scripts need an admin. Use DRAWING_PASSWORD in local development. API keys can only submit work.
+# Read one or more official prompt guides without installing them locally
+python3 ops/prompt_skill.py --list
+python3 ops/prompt_skill.py krea2 moss-caption
+
+# The download and deploy scripts need an admin. Use DRAWING_PASSWORD in local development.
 # 1. Stream public models or preset packs directly into Google Drive
 python3 ops/download_models.py --workflow moss-sft --mode auto --wait
 python3 ops/download_models.py --pack qwen4-l4-ninfer --hf-mirror --wait

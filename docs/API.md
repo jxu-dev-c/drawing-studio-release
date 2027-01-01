@@ -2,7 +2,7 @@
 
 程序和大模型使用独立的 API 域名和 `ds-` 开头的 API Key。管理员在「设置 → API 密钥」创建和撤销密钥。撤销立即生效。
 
-每个密钥只能生图、调用 LLM、查看可用模型，以及读取自己的任务和作品。任何密钥都不能管理服务，也看不到其他密钥或成员的内容。
+每个密钥可以提交任务、调用 LLM、查看模型、工作流和提示词指南，以及读取自己的任务和作品。任何密钥都不能管理服务，也看不到其他密钥或成员的内容。
 
 让 agent 使用这个 API 时，把 [给 agent 的 API 指南](./AGENT_GUIDE.md) 交给它。其中说明了与 OpenAI 图片接口的区别。
 
@@ -52,6 +52,23 @@ curl -fsSG "$DRAWING_API/api/workflow-catalog" -H "Authorization: Bearer $DRAWIN
 - `featured` 和 `hidden` 各自整表替换。可选的 `page_size` 取 1–50，超出首页容量的推荐项在后续页中展示。
 - `workflows` 按相同的键逐字段覆盖默认值。匹配时先取精确 ID，再按配置顺序取第一条命中的 `*` 规则。新规则须提供 `group`（1–32 个字符），`usage` 和 `keywords` 可选。未匹配规则的工作流归入 `custom`。配置只描述已安装的工作流，不会安装模型或导入工作流。
 - 只填写可公开给 Agent 的内容。JSON 或字段校验失败时目录返回 503，修复后重新查询即可。
+
+## 官方提示词指南
+
+`GET /api/prompt-skills` 列出指南及用途，不访问上游。按需请求 `items[].path`（`GET /api/prompt-skills/{id}`），从 `files[].content` 读取正文和参考资料。每份指南独立可用，不依赖工作流、已安装模型或 GPU。
+
+```sh
+curl -fsS "$DRAWING_API/api/prompt-skills" -H "Authorization: Bearer $DRAWING_API_KEY"
+curl -fsS "$DRAWING_API/api/prompt-skills/h3-ref" -H "Authorization: Bearer $DRAWING_API_KEY"
+
+python3 ops/prompt_skill.py --list
+python3 ops/prompt_skill.py qwen-edit --json
+python3 ops/prompt_skill.py krea2 moss-caption
+```
+
+[OpenMOSS](https://github.com/OpenMOSS/MOSS-Image/tree/main/skills/moss-image-prompt-enhancer) 和 [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3/tree/main/skills/h3-prompt-writing) 提供 skill，[千问 Image 2.1](https://github.com/QwenLM/Qwen-Image-2.1/tree/main/prompt_rewrite/prompts) 提供改写模板，[Krea 2](https://github.com/krea-ai/skills/blob/main/krea-generate/references/models/krea-2.md) 提供模型参考文档。服务只读取[指定的文本文件](../backend/prompt_skills.py)，不运行上游脚本，不向上游发送密钥、提示词或素材。
+
+每份指南的文件来自同一个 `revision`，附原文链接和 SHA-256。缓存满 24 小时后下次读取时检查更新。刷新失败会返回旧版并标记 `stale: true`，无缓存时返回 503。提交任务仅使用调用方给出的最终提示词。
 
 ## 异步生图（推荐）
 
@@ -157,12 +174,14 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
 | 401 | `invalid_api_key` | 密钥无效或已撤销，不要重试 |
 | 403 | 无（HTML 页面） | 请求没有带密钥，或使用了 `http://`，被 Cloudflare 拦截 |
 | 403 | `forbidden`、`invalid_link` | 没有权限，或下载链接已失效 |
+| 404 | `prompt_skill_not_found` | 指南 ID 不存在，查阅 `GET /api/prompt-skills` |
 | 408 | `still_running`、`waiting_for_gpu` | 任务仍在进行，或正在等待开机。重试相同请求或查询 `task_id` |
 | 422 | `idempotency_key_reused` | 同一名称用于不同内容，更换名称 |
 | 413 | `request_too_large` | 缩小请求，或先上传素材 |
 | 429 | `daily_limit_reached` | 今天的用量已达上限，UTC 零点后恢复，不要重试 |
 | 429 | `rate_limited`、`too_many_concurrent_requests`、`too_many_active_tasks` | 按 `Retry-After` 等待 |
 | 500 | `generation_failed` | 任务失败，修改参数后换一个 `Idempotency-Key` |
+| 503 | `prompt_skill_unavailable` | 指南暂不可用，没有可用缓存 |
 | 503 | `invalid_workflow_catalog` | 请管理员检查工作流目录配置，修复前暂停查询目录 |
 | 503 | `llm_not_ready`、`storage_full` | LLM 的 GPU 未开机，或磁盘空间不足，请联系管理员 |
 
@@ -188,6 +207,14 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
         "group": {"type": "string", "maxLength": 32, "description": "Optional group name from the catalog’s groups."},
         "offset": {"type": "integer", "minimum": 0, "description": "For another page use the offset in next and keep q and group."}
       }
+    }
+  },
+  {
+    "name": "prompt_skills",
+    "description": "GET /api/prompt-skills to list optional writing guides, or GET /api/prompt-skills/{id} to read one as reference text.",
+    "parameters": {
+      "type": "object",
+      "properties": {"id": {"type": "string", "description": "Optional guide ID from the list."}}
     }
   },
   {

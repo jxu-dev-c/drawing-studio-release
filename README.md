@@ -268,7 +268,11 @@ result = client.images.generate(
 export DRAWING_URL="http://127.0.0.1:8790"
 export DRAWING_API_KEY="ds-your-api-key"
 
-# 下模和部署脚本需要管理员权限，请在本地开发环境改用 DRAWING_PASSWORD。API Key 只能提交任务。
+# 按需读取一份或多份官方提示词指南，无需本地安装
+python3 ops/prompt_skill.py --list
+python3 ops/prompt_skill.py krea2 moss-caption
+
+# 下模和部署脚本需要管理员权限，请在本地开发环境改用 DRAWING_PASSWORD。
 # 1. 一键按工作流缺模或套装直接下模到 Google Drive（支持断点/镜像/SHA-256 校验）
 python3 ops/download_models.py --workflow moss-sft --mode auto --wait
 python3 ops/download_models.py --pack qwen4-l4-ninfer --hf-mirror --wait
