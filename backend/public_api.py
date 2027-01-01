@@ -11,7 +11,7 @@ import time
 
 from fastapi import HTTPException
 
-from .prompt_skills import SKILLS_PATH, SKILL_PATH
+from .prompt_skills import COMPILE_PATH, SKILLS_PATH, SKILL_PATH
 from .workflow_catalog import CATALOG_PATH
 
 log = logging.getLogger(__name__)
@@ -45,7 +45,7 @@ API_ROUTES = {
         '/api/availability', '/api/models', CATALOG_PATH, SKILLS_PATH, SKILL_PATH, '/api/workflows', '/api/workflows/{workflow_id}',
         '/api/tasks', '/api/tasks/{task_id}', '/api/gallery/{image_id}/download', '/api/gallery/{image_id}/thumbnail',
     }),
-    'POST': frozenset({'/api/tasks', '/api/tasks/{task_id}/cancel', '/api/uploads',
+    'POST': frozenset({'/api/tasks', '/api/tasks/{task_id}/cancel', '/api/uploads', COMPILE_PATH,
                        '/v1/images/generations', '/v1/images/edits'} | {
         prefix + route for prefix in ('/v1', '/api/llm/v1')
         for route in ('/chat/completions', '/completions', '/embeddings', '/responses', '/responses/input_tokens')

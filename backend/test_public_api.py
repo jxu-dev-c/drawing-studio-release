@@ -248,6 +248,98 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.db.get('tasks', task.json()['id'])['params']['prompt'], '原样保留')
             read.assert_awaited_once_with('moss-caption')
 
+    async def test_discover_read_and_compile_layout_without_a_workflow_or_gpu(self):
+        self.gpu['state'] = 'off'
+        with (patch.object(main, 'workflows', None), patch.object(main, 'prompt_skills', PromptSkills(self.root)),
+              patch('backend.prompt_skills._read') as upstream):
+            index = (await self.api.get(SKILLS_PATH, headers=self.one)).raise_for_status().json()
+            entries = {item['id']: item for item in index['items']}
+            layout = entries['moss-layout']
+            self.assertEqual(layout['includes'], ['moss-caption'])
+            self.assertNotIn('includes', entries['h3-base'])
+            self.assertNotIn('compile', entries['h3-ref'])
+            upstream.assert_not_awaited()
+            upstream.side_effect = [json.dumps({'object': {'sha': 'a' * 40}}),
+                                    '---\nname: moss-image-prompt-enhancer\n---\nShared guidance', 'Layout spec']
+            doc = (await self.api.get(layout['path'], headers=self.one)).raise_for_status().json()
+            self.assertEqual([f['path'] for f in doc['files']], ['SKILL.md', 'references/layout.md'])
+            action = doc['compile']
+            self.assertEqual(action, layout['compile'])
+            draft = {'width': 800, 'height': 1024, 'bbox_coord_space': 'abs', 'bbox_format': 'xyxy',
+                     'summary': {'caption': 'Poster', 'canvas': 'single', 'meta': ['print'], 'palette': ['red']},
+                     'items': [{'label': 'text', 'caption': 'Title', 'text': '春\n日', 'tags': ['brush'],
+                                'bbox': [40.8, 100.25, 760.2, 300.1]},
+                               {'label': 'object', 'caption': 'Paper', 'bbox': [0, 0, 800, 1024]}]}
+            response = await self.api.request(action['method'], action['path'], headers=self.one, json=draft)
+            result = response.raise_for_status().json()
+            self.assertEqual((result['width'], result['height']), (800, 1024))
+            self.assertNotIn('\n', result['prompt'])
+            self.assertEqual(json.loads(result['prompt']), {
+                'summary': draft['summary'], 'bbox_coord_space': 'abs_centralized', 'bbox_format': 'yxyx',
+                'items': [{**draft['items'][0], 'bbox': [-412, -360, -211, 361]},
+                          {**draft['items'][1], 'bbox': [-512, -400, 512, 400]}]})
+            caption = '  Rain.\n初春  '
+            plain = await self.api.post(entries['moss-caption']['compile']['path'], headers=self.one,
+                                        json={'caption': caption})
+            self.assertEqual(plain.raise_for_status().json(), {'prompt': caption})
+            self.assertEqual(upstream.await_count, 3)
+            self.assertEqual(self.db.list('tasks'), [])
+
+    async def test_batch_is_ordered_deduplicated_and_validated_before_fetch(self):
+        with (patch.object(main, 'prompt_skills', PromptSkills(self.root)),
+              patch('backend.prompt_skills._read') as upstream):
+            index = (await self.api.get(SKILLS_PATH, headers=self.one)).json()
+            url = index['batch'].format(id1='h3-ref', id2='h3-base')
+            self.assertEqual((await self.api.get(url)).status_code, 401)
+            response = await self.api.get(url + ',unknown', headers=self.one)
+            self.assertEqual(response.status_code, 404)
+            upstream.assert_not_awaited()
+            upstream.side_effect = [json.dumps({'object': {'sha': 'a' * 40}}),
+                                    '---\nname: h3-prompt-writing\n---\nShared guidance', 'Ref spec', 'Base spec']
+            response = await self.api.get(url + ',h3-ref', headers=self.one)
+            first, second = response.raise_for_status().json()['items']
+            self.assertEqual([first['id'], second['id']], ['h3-ref', 'h3-base'])
+            self.assertEqual(response.text.count('Shared guidance'), 1)
+            self.assertEqual(second['files'][0]['shared_from'], 'h3-ref')
+            self.assertEqual([d['files'][1]['content'] for d in (first, second)], ['Ref spec', 'Base spec'])
+            full = await self.api.get(second['path'], headers=self.two)
+            self.assertEqual(full.raise_for_status().json()['files'][0], first['files'][0])
+            self.assertEqual(upstream.await_count, 4)
+
+    async def test_compiler_rejects_invalid_drafts_without_upstream_or_task_side_effects(self):
+        path = SKILLS_PATH + '/moss-layout/compile'
+        draft = {'width': 800, 'height': 1024, 'bbox_coord_space': 'abs', 'bbox_format': 'xyxy',
+                 'summary': {'caption': 'private'}, 'items': [{'label': 'object', 'caption': 'Paper', 'bbox': [0, 0, 1, 1]}]}
+        with patch('backend.prompt_skills._read') as upstream:
+            self.assertEqual((await self.api.post(path, json=draft)).status_code, 401)
+            for ident in ('h3-ref', 'unknown'):
+                response = await self.api.post(f'{SKILLS_PATH}/{ident}/compile', headers=self.one, json=draft)
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json()['error']['code'], 'prompt_compiler_not_found')
+            oversized = await self.api.post(path, headers=self.one, content=b' ' * (public_api.MAX_TASK_BYTES + 1))
+            self.assertEqual(oversized.status_code, 413)
+            item = draft['items'][0]
+            changes = [{'width': 17}, {'height': True}, {'bbox_format': 'yxyx'}, {'bbox_coord_space': 'abs_centralized'},
+                       {'summary': {'caption': ' '}}, {'summary': {'caption': 'private', 'canvas': 'sheet'}},
+                       {'summary': {'caption': 'private', 'meta': [1]}}, {'items': []}, {'extra': 1}]
+            changes.extend({'items': [{**item, **change}]} for change in (
+                {'bbox': [0, 0, 801, 200]}, {'bbox': [False, 0, 4, 4]}, {'bbox': [1, 0, 1, 1]},
+                {'bbox': [0, 0, 1e-12, 1]}, {'bbox': [0, 0, float('inf'), 2]}, {'children': []},
+                {'label': 'text'}, {'label': 'text', 'text': ' '}, {'label': 'other'}, {'tags': 'invalid'}))
+            for raw in [b'{', b'\xff', *[json.dumps({**draft, **change}) for change in changes]]:
+                with self.subTest(raw=raw):
+                    response = await self.api.post(path, headers=self.one, content=raw)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json()['error']['code'], 'invalid_prompt_draft')
+                    self.assertNotIn('private', response.text)
+            for raw in [b'{"caption":"a","caption":"b"}', b'{"caption":" "}', b'{"caption":"a","items":[]}',
+                        br'{"caption":"\ud800"}']:
+                response = await self.api.post(SKILLS_PATH + '/moss-caption/compile', headers=self.one, content=raw)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()['error']['code'], 'invalid_prompt_draft')
+            upstream.assert_not_awaited()
+            self.assertEqual(self.db.list('tasks'), [])
+
     async def test_agent_reads_two_guides_and_submits_one_prompt(self):
         """Replay an agent's choices using the public paths. Only GitHub responses are stubbed."""
         self.workflows.sync_bundled(Path(__file__).resolve().parents[1] / 'workflows')

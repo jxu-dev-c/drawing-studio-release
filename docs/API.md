@@ -55,15 +55,22 @@ curl -fsSG "$DRAWING_API/api/workflow-catalog" -H "Authorization: Bearer $DRAWIN
 
 ## 官方提示词指南
 
-`GET /api/prompt-skills` 列出指南及用途，不访问上游。按需请求 `items[].path`（`GET /api/prompt-skills/{id}`），从 `files[].content` 读取正文和参考资料。每份指南独立可用，不依赖工作流、已安装模型或 GPU。
+`GET /api/prompt-skills` 列出指南及用途，不访问上游。按需请求 `items[].path`，从 `files[].content` 读取正文和参考资料。每份指南独立于工作流、已安装模型和 GPU。
+
+- `includes` 表示已包含哪些指南。如 `moss-layout` 已含 `moss-caption` 的全部内容，只需读一次。
+- `batch` 提供批量读取路径。用逗号分隔 ID，`items` 按首次出现的顺序返回。相同正文只传一次，后续文件用 `shared_from` 指向首份指南，通过 `sha256` 匹配文件。CLI 默认去重，`--json` 保留每份指南的完整正文。
+- 有 `compile` 的指南可将草稿 JSON 直接 POST 到 `compile.path`。MOSS Caption 返回 `prompt`，Layout 另返回 `width` 和 `height`。编译只在 Studio 内存中完成，不访问 GitHub，不保存草稿或创建任务。
 
 ```sh
 curl -fsS "$DRAWING_API/api/prompt-skills" -H "Authorization: Bearer $DRAWING_API_KEY"
-curl -fsS "$DRAWING_API/api/prompt-skills/h3-ref" -H "Authorization: Bearer $DRAWING_API_KEY"
+curl -fsS "$DRAWING_API/api/prompt-skills?ids=h3-base,h3-ref" -H "Authorization: Bearer $DRAWING_API_KEY"
+curl -fsS "$DRAWING_API/api/prompt-skills/moss-layout/compile" -H "Authorization: Bearer $DRAWING_API_KEY" \
+  -H 'Content-Type: application/json' --data-binary @draft.json
 
 python3 ops/prompt_skill.py --list
 python3 ops/prompt_skill.py qwen-edit --json
 python3 ops/prompt_skill.py krea2 moss-caption
+python3 ops/prompt_skill.py moss-layout --compile draft.json --json
 ```
 
 [OpenMOSS](https://github.com/OpenMOSS/MOSS-Image/tree/main/skills/moss-image-prompt-enhancer) 和 [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3/tree/main/skills/h3-prompt-writing) 提供 skill，[千问 Image 2.1](https://github.com/QwenLM/Qwen-Image-2.1/tree/main/prompt_rewrite/prompts) 提供改写模板，[Krea 2](https://github.com/krea-ai/skills/blob/main/krea-generate/references/models/krea-2.md) 提供模型参考文档。服务只读取[指定的文本文件](../backend/prompt_skills.py)，不运行上游脚本，不向上游发送密钥、提示词或素材。
@@ -171,10 +178,12 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
 
 | HTTP | `code` | 处理方式 |
 | --- | --- | --- |
+| 400 | `invalid_prompt_draft` | 按错误提示修改草稿后重新编译 |
 | 401 | `invalid_api_key` | 密钥无效或已撤销，不要重试 |
 | 403 | 无（HTML 页面） | 请求没有带密钥，或使用了 `http://`，被 Cloudflare 拦截 |
 | 403 | `forbidden`、`invalid_link` | 没有权限，或下载链接已失效 |
 | 404 | `prompt_skill_not_found` | 指南 ID 不存在，查阅 `GET /api/prompt-skills` |
+| 404 | `prompt_compiler_not_found` | 仅支持目录中带 `compile` 的指南 |
 | 408 | `still_running`、`waiting_for_gpu` | 任务仍在进行，或正在等待开机。重试相同请求或查询 `task_id` |
 | 422 | `idempotency_key_reused` | 同一名称用于不同内容，更换名称 |
 | 413 | `request_too_large` | 缩小请求，或先上传素材 |
@@ -187,7 +196,7 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
 
 每个密钥每分钟最多 120 次请求，同时处理 8 个请求，最多有 4 个未完成的任务，每个任务最多 10 张图。每个密钥每天（UTC）最多 500 个任务、上传 5 GB。
 
-请求大小按实际收到的字节计算：任务和生图 256 KB，LLM 32 MB，上传和改图 100 MB。
+请求大小按实际收到的字节计算，任务、生图和提示词草稿 256 KB，LLM 32 MB，上传和改图 100 MB。
 
 临时模式下，如果工作台连续 4 小时没有操作，API 就不能再让 GPU 保持开机：正在生成的任务会完成（最多再给 1 小时），其余任务留在队列中，等下次开机后继续。上限可在「设置」中修改。
 
@@ -211,10 +220,22 @@ image = client.images.generate(model="moss_image_sft_int8_convrot.safetensors", 
   },
   {
     "name": "prompt_skills",
-    "description": "GET /api/prompt-skills to list optional writing guides, or GET /api/prompt-skills/{id} to read one as reference text.",
+    "description": "GET /api/prompt-skills to list guides, /api/prompt-skills/{id} to read one, or /api/prompt-skills?ids=a,b to read several with shared text included once.",
     "parameters": {
       "type": "object",
-      "properties": {"id": {"type": "string", "description": "Optional guide ID from the list."}}
+      "properties": {
+        "id": {"type": "string", "description": "One guide ID from the list."},
+        "ids": {"type": "string", "description": "Comma-separated guide IDs for a batch."}
+      }
+    }
+  },
+  {
+    "name": "compile_prompt",
+    "description": "POST the draft object to /api/prompt-skills/{id}/compile for a guide with a compile link. Returns prompt fields without creating a task.",
+    "parameters": {
+      "type": "object",
+      "properties": {"id": {"type": "string"}, "draft": {"type": "object"}},
+      "required": ["id", "draft"]
     }
   },
   {

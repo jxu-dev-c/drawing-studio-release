@@ -32,7 +32,7 @@ from .access import (
 )
 from .media import save_media, video_busy
 from .database import Database
-from .prompt_skills import GUIDES, SKILLS_PATH, SKILL_PATH, PromptSkills, SkillUnavailable, describe
+from .prompt_skills import COMPILE_PATH, GUIDES, SKILLS_PATH, SKILL_PATH, PromptSkills, SkillUnavailable, bundle, describe
 from .public_api import (
     GPU_OVERRUN_SECONDS, IMAGE_WAIT_SECONDS, UPLOAD_BYTES_PER_DAY, ApiError, BodyLimit, DailyQuota, Limiter, Submissions, body_limit,
     check_storage, client_network, error_body, fingerprint, link_owner, signed_link, too_large,
@@ -1828,9 +1828,14 @@ async def remove_preset(preset_id: str):
 
 
 @app.get(SKILLS_PATH)
-async def list_prompt_skills():
-    """List prompt guides without contacting an upstream service."""
-    return {'items': [describe(ident) for ident in GUIDES]}
+async def list_prompt_skills(ids: str | None = Query(None, max_length=256)):
+    """List guides offline, or read several guides with shared text included once."""
+    if ids is None:
+        return {'items': [describe(ident) for ident in GUIDES], 'batch': SKILLS_PATH + '?ids={id1},{id2}'}
+    keys = dict.fromkeys(key.strip() for key in ids.split(','))
+    if any(key not in GUIDES for key in keys):
+        raise ApiError(404, 'prompt_skill_not_found', '未找到该提示词指南')
+    return bundle(await asyncio.gather(*(get_prompt_skill(key) for key in keys)))
 
 
 @app.get(SKILL_PATH)
@@ -1842,6 +1847,20 @@ async def get_prompt_skill(skill_id: str):
         return await prompt_skills.get(skill_id)
     except SkillUnavailable:
         raise ApiError(503, 'prompt_skill_unavailable', '暂时无法读取官方提示词指南，请稍后重试') from None
+
+
+@app.post(COMPILE_PATH)
+async def compile_prompt_skill(skill_id: str, request: Request):
+    """Validate a draft and return prompt fields without submitting a task."""
+    guide = GUIDES.get(skill_id)
+    if not guide or not guide.compiler:
+        raise ApiError(404, 'prompt_compiler_not_found', '该指南没有可用的编译器')
+    try:
+        return guide.compiler(await request.body())
+    except (UnicodeError, json.JSONDecodeError, RecursionError, OverflowError):
+        raise ApiError(400, 'invalid_prompt_draft', '请提供有效的 UTF-8 JSON 草稿') from None
+    except ValueError as exc:
+        raise ApiError(400, 'invalid_prompt_draft', str(exc)) from None
 
 
 @app.get(CATALOG_PATH)
