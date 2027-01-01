@@ -32,6 +32,7 @@ from .access import (
 )
 from .media import save_media, video_busy
 from .database import Database
+from .prompt_skills import GUIDES, SKILLS_PATH, SKILL_PATH, PromptSkills, SkillUnavailable, describe
 from .public_api import (
     GPU_OVERRUN_SECONDS, IMAGE_WAIT_SECONDS, UPLOAD_BYTES_PER_DAY, ApiError, BodyLimit, DailyQuota, Limiter, Submissions, body_limit,
     check_storage, client_network, error_body, fingerprint, link_owner, signed_link, too_large,
@@ -69,6 +70,7 @@ auth = Auth(db)
 release = Release(ROOT, DATA)
 limiter = Limiter()
 submissions = Submissions()
+prompt_skills = PromptSkills(DATA)
 listeners = set()
 runtime = llm_runtime = cu_ledger = drive = comfy = workflows = tasks = gallery = oauth_flows = model_downloader = None
 background = set()
@@ -1823,6 +1825,23 @@ async def save_preset(request: Request):
 @app.delete('/api/presets/{preset_id}')
 async def remove_preset(preset_id: str):
     return {'ok': db.delete('presets', preset_id)}
+
+
+@app.get(SKILLS_PATH)
+async def list_prompt_skills():
+    """List prompt guides without contacting an upstream service."""
+    return {'items': [describe(ident) for ident in GUIDES]}
+
+
+@app.get(SKILL_PATH)
+async def get_prompt_skill(skill_id: str):
+    """Return the selected official guide and its relevant text references."""
+    if skill_id not in GUIDES:
+        raise ApiError(404, 'prompt_skill_not_found', '未找到该提示词指南')
+    try:
+        return await prompt_skills.get(skill_id)
+    except SkillUnavailable:
+        raise ApiError(503, 'prompt_skill_unavailable', '暂时无法读取官方提示词指南，请稍后重试') from None
 
 
 @app.get(CATALOG_PATH)

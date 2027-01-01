@@ -13,6 +13,7 @@ from PIL import Image
 
 from . import main, public_api, test_access
 from .access import CloudflareAccess
+from .prompt_skills import GUIDES, SKILLS_PATH, PromptSkills, SkillUnavailable, describe
 from .workflow_catalog import DEFAULT_CONFIG
 
 API = 'https://api.example.org'
@@ -206,6 +207,81 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.api.get('/api/workflows/catalog', headers=self.one)).json()['id'], 'catalog')
         self.workflows.delete('catalog')
         self.assertEqual((await self.api.get(url, params={'q': 'Ink'}, headers=self.one)).json()['items'], [])
+
+    async def test_prompt_guides_are_independent_of_workflows_and_models(self):
+        self.gpu['state'] = 'off'
+        # No installed presets, no working catalog, no workflow or model lookup.
+        (self.root / 'workflow_catalog.json').write_text('{')
+        with (patch.object(main, 'workflows', None),
+              patch.object(main.prompt_skills, 'get', new_callable=AsyncMock) as read):
+            self.assertEqual((await self.api.get(SKILLS_PATH)).status_code, 401)
+            self.assertEqual((await self.api.get(SKILLS_PATH + '/h3-ref')).status_code, 401)
+            index = (await self.api.get(SKILLS_PATH, headers=self.one)).raise_for_status().json()
+            self.assertCountEqual([i['id'] for i in index['items']], GUIDES)
+            read.assert_not_awaited()
+            read.side_effect = describe
+            for item in index['items']:
+                self.assertNotIn('files', item)
+                self.assertNotIn('workflow_id', item)
+                self.assertEqual(item['path'], SKILLS_PATH + '/' + item['id'])
+                result = await self.api.get(item['path'], headers=self.one)
+                self.assertEqual(result.json(), item)
+                read.assert_awaited_with(item['id'])
+            self.assertEqual(self.db.list('tasks'), [])
+            self.assertEqual(read.await_count, len(GUIDES))
+
+    async def test_guide_failures_do_not_change_discovery_or_task_submission(self):
+        self.workflows.sync_bundled(Path(__file__).resolve().parents[1] / 'workflows')
+        with patch.object(main.prompt_skills, 'get', side_effect=SkillUnavailable) as read:
+            missing = await self.api.get(SKILLS_PATH + '/unknown', headers=self.one)
+            self.assertEqual(missing.status_code, 404)
+            self.assertEqual(missing.json()['error']['code'], 'prompt_skill_not_found')
+            catalog = await self.api.get('/api/workflow-catalog', headers=self.one)
+            self.assertNotIn('prompt_skill', catalog.text)
+            read.assert_not_awaited()
+            failed = await self.api.get(SKILLS_PATH + '/moss-caption', headers=self.one)
+            self.assertEqual(failed.status_code, 503)
+            self.assertEqual(failed.json()['error']['code'], 'prompt_skill_unavailable')
+            task = await self.api.post('/api/tasks', headers=self.one,
+                                       json={'workflow_id': 'moss-sft', 'prompt': '原样保留'})
+            self.assertEqual(task.status_code, 202)
+            self.assertEqual(self.db.get('tasks', task.json()['id'])['params']['prompt'], '原样保留')
+            read.assert_awaited_once_with('moss-caption')
+
+    async def test_agent_reads_two_guides_and_submits_one_prompt(self):
+        """Replay an agent's choices using the public paths. Only GitHub responses are stubbed."""
+        self.workflows.sync_bundled(Path(__file__).resolve().parents[1] / 'workflows')
+        self.gpu['state'] = 'off'
+        moss_text = '---\nname: moss-image-prompt-enhancer\ndescription: Test\n---\nMOSS example'
+
+        def upstream(client, url, content_type):
+            if content_type == 'application/json':
+                return json.dumps({'object': {'sha': 'a' * 40}})
+            if url.endswith('/SKILL.md'):
+                return moss_text
+            self.assertTrue(url.endswith('/krea-2.md'))
+            return 'Krea example'
+
+        with (patch.object(main, 'prompt_skills', PromptSkills(self.root)),
+              patch('backend.prompt_skills._read', side_effect=upstream) as fetch):
+            hits = await self.api.get('/api/workflow-catalog', params={'q': '双采'}, headers=self.one)
+            workflow = hits.raise_for_status().json()['items'][0]
+            index = await self.api.get(SKILLS_PATH, headers=self.one)
+            entries = index.raise_for_status().json()['items']
+            fetch.assert_not_awaited()
+            for model, usage, example in [('Krea 2', '画面构图与风格参考', 'Krea example'),
+                                          ('MOSS Image', '画面描述', moss_text)]:
+                entry, = [i for i in entries if i['model'] == model and i['usage'] == usage]
+                guide = await self.api.get(entry['path'], headers=self.one)
+                self.assertEqual(guide.raise_for_status().json()['files'][0]['content'], example)
+            prompt = 'A celadon teapot on a windowsill, rain on the glass, soft side light.'
+            task = await self.api.post('/api/tasks', headers={**self.one, 'Idempotency-Key': 'teapot-demo-001'},
+                                       json={'workflow_id': workflow['id'], 'prompt': prompt, 'width': 896, 'height': 1280})
+            self.assertEqual(task.status_code, 202)
+            self.assertTrue(task.json()['waiting_for_gpu'])
+            graph = self.db.get('tasks', task.json()['id'])['prompt']
+            self.assertEqual([graph[n]['inputs']['text'] for n in ('8', '27')], [prompt, prompt])
+            self.assertEqual(fetch.await_count, 4)  # Two commits and two text files.
 
     async def test_submit_poll_and_fetch_with_nothing_but_a_key(self):
         created = await self.api.post('/api/tasks', headers=self.one, json=self.body)
