@@ -38,6 +38,22 @@ GPU_VRAM_GB = {
     'T4': 16,
 }
 HIGH_RAM_FIXED_GPUS = frozenset({'L4', 'G4', 'H100', 'V5E1', 'V6E1'})
+H3_PIFLOW = {
+    'url': 'https://github.com/Lakonik/ComfyUI-piFlow',
+    'ref': 'd36494a309254a44c175b558abc7cd0719e78082',
+}
+
+
+def _session_nodes(configured, gpu, h3_piflow):
+    """Opt in per L4 allocation. Keep any version already configured by the owner."""
+    nodes = list(configured or [])
+    if gpu == 'L4' and h3_piflow is True:
+        for node in nodes:
+            url = node if isinstance(node, str) else node.get('url', '')
+            if url.rstrip('/').removesuffix('.git').split('/')[-1].lower() == 'comfyui-piflow':
+                return nodes
+        nodes.append(H3_PIFLOW.copy())
+    return nodes
 
 
 def parse_expires_at(value, *, default: float | None = 0.0) -> float | None:
@@ -532,7 +548,7 @@ class Runtime:
                     'stop_reason', 'stop_trigger', 'disconnected_at', 'reconnecting', 'error', 'actual_gpu',
                     'memory_used', 'memory_total', 'message', 'gpu_strategy', 'candidate_gpus',
                     'min_vram_gb', 'retry_attempt', 'retry_max', 'retry_interval',
-                    'next_retry_at', 'current_target_gpu', 'high_ram',
+                    'next_retry_at', 'current_target_gpu', 'high_ram', 'h3_l4',
                 )},
                 'colab_account': h.get('colab_account') or self.oauth.active_account_id,
                 'active_colab_account': self.oauth.active_account_id,
@@ -753,6 +769,7 @@ class Runtime:
         max_retries=None,
         retry_interval=None,
         high_ram: bool | None = None,
+        h3_piflow: bool = False,
     ):
         if not reserved:
             self.reserve_start(
@@ -939,7 +956,8 @@ class Runtime:
                 await self._event('bootstrapping', '运行时已分配，安装完整ComfyUI')
                 code = (ROOT / 'colab' / 'bootstrap.py').read_text(encoding='utf-8')
                 config = {'gpu': target_gpu, 'cpu': target_gpu == 'CPU', 'comfy_ref': self.settings().get('comfy_ref', 'master'),
-                          'custom_nodes': self.settings().get('custom_nodes', []),
+                          'custom_nodes': _session_nodes(self.settings().get('custom_nodes'), target_gpu, h3_piflow),
+                          'h3_l4': target_gpu == 'L4' and h3_piflow is True,
                           'comfy_workers': int(self.settings().get('comfy_workers', 1))}
                 config.update(_bundled_nodes(target_gpu))
                 result = await self.execute(code + '\nbootstrap(' + repr(config) + ')', timeout=1800)
@@ -960,6 +978,7 @@ class Runtime:
                 self.last_activity = ready_ts
                 self._save(
                     ready_at=ready_ts,
+                    h3_l4=config['h3_l4'],
                     last_activity=ready_ts,
                     next_retry_at=None,
                     stopped_at=None,

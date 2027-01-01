@@ -130,7 +130,7 @@
 | **Linux / Docker VPS** | `docker compose up -d --build` | Runs on `127.0.0.1:8790` with `data/` and `config/private/` mounts |
 | **Android Termux** | One-liner [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | Supports `--lan` sharing & Termux:Widget shortcuts; see [ops/README-TERMUX.md](./ops/README-TERMUX.md) |
 
-> **Built-in Workflows Auto-Synced**: Starting from `v1.0.49+`, all **34 bundled public workflows + 8 code-native workflows (42 total)** are automatically synced into `data/workflows/` on server startup — no manual import script required.
+> **Built-in Workflows Auto-Synced**: Starting from `v1.0.49+`, all **35 bundled public workflows + 8 code-native workflows (43 total)** are automatically synced into `data/workflows/` on server startup — no manual import script required.
 
 ### Docker VPS Quick Launch
 
@@ -257,6 +257,8 @@ result = client.images.generate(
 
 **Qwen Image 2.1 Turbo editing**  In Draw, select `qwen-image-21-edit` and download the matching model pack (17.3 GB). Upload the original first, then up to nine references. Describe the change and what to preserve. The graph uses native ComfyUI nodes and the [Turbo schedule](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_qwen_image_2_1_turbo_image_edit.json). Update ComfyUI if `TextEncodeQwenImage21` is missing. On a standard-RAM Colab T4, one single-image edit took 106 seconds and one two-image edit took 128 seconds at the default resolution. See the [test conditions and API example](docs/API.md#qwen-image-21-turbo-指令编辑).
 
+**MiniMax H3 on an NVIDIA L4**  One workflow, `h3-l4`. Download the pack of the same name, then start an L4 with "H3 · L4 推荐" checked on the Machine page. Draw → Video then opens it by default. Add a first frame and a prompt to get a native 768×1344, 5-second, 24 fps clip with sound. 8, 10, 12 and 15 seconds are also available. Upscaling is a separate choice. See [L4 setup and benchmarks](docs/H3_L4.md).
+
 **MiniMax H3 on a T4**  Choose Video → Route A → INT8 → T4. The short clip preset exports exactly 30 or 60 frames at 24 fps. Save a native clip for separate SeedVR2 processing in the gallery, or upscale to 1080p or 4K during export. See the [setup, measurements and quality limits](docs/H3_T4.md).
 
 **MOSS SFT on a T4.** The standard `moss-sft` graph keeps 28 steps and negative prompts. Compatible T4 workers can fuse the SiTU activation after a numerical check. For a faster preview, choose `moss-sft-4step` and download its four-step LoRA. Distillation can change composition, hands and text. Consecutive four-step tasks run two in flight by default, with 1.46x the measured throughput of submitting one at a time. See the [T4 measurements and comparison procedure](docs/MOSS_T4.md).
@@ -296,7 +298,7 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 ## Advanced Reference
 
 <details>
-<summary>📦 42 Built-in Workflows (8 Code-Native + 34 Public Bundled Graphs)</summary>
+<summary>📦 43 Built-in Workflows (8 Code-Native + 35 Public Bundled Graphs)</summary>
 
 | Category | Count | Workflow IDs | Purpose |
 | :--- | :---: | :--- | :--- |
@@ -305,7 +307,7 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 | **MOSS Image & Dual-Sample** | 4 | `moss-base`, `moss-sft`, `moss-sft-4step`, `krea2-moss-dual` | MOSS Base (BF16), MOSS SFT (INT8), optional four-step T4 distillation, Krea2 Turbo + MOSS dual sampling |
 | **MOSS Civitai Styles** | 6 | `moss-civitai-3415950`, `3426609`, `3430983`, `3433283`, `3436193`, `3441491` | Oblivion CGI, 3D Character Render, 2.5D/3D, Blender 3D V2 |
 | **Anima / Illustrious** | 6 | `anima-base`, `pack-anima-seedvr2`, `pack-illustrious-seedvr2`, `hsr-style-1852115`, `3066017`, `3069004` | Clean `anima-base` preset + SeedVR2 refinement chains |
-| **MiniMax H3 Video Suite** | 17 | `h3-fl2va-keyframes-*` (5), `h3-fl2va-continue-*` (4), `h3-studio-*-mystic-v5*` (6), `h3-full-mystic-v5-*` (2) | Route A multi-keyframe, T4 short clips and Route B tail continuation across BF16/INT8 & 8-step Turbo/20-step HQ |
+| **MiniMax H3 Video Suite** | 18 | `h3-l4`, `h3-fl2va-keyframes-*` (5), `h3-fl2va-continue-*` (4), `h3-studio-*-mystic-v5*` (6), `h3-full-mystic-v5-*` (2) | Route A multi-keyframe, T4 short clips, the recommended L4 preset and Route B tail continuation across BF16/INT8 & 8-step Turbo/20-step HQ |
 
 </details>
 
@@ -321,6 +323,7 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 | `checkpoints/` | `wai_illustrious_sdxl_v17.safetensors`, `sd_xl_base_1.0.safetensors` | Civitai / HuggingFace |
 | `text_encoders/` | `qwen3.5_9b_int8_convrot.safetensors`, `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`, `qwen3vl_4b_fp8_scaled.safetensors` | HuggingFace |
 | `vae/` | `flux2-vae.safetensors`, `qwen_image_vae.safetensors`, `minimax_h3_*_vae_*` | HuggingFace |
+| `loras/` | `pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors` | [Lakonik/pi-H3](https://huggingface.co/Lakonik/pi-H3/tree/dc5e89e06d898f014f705e6b1108fa5b25f3b396) |
 | `loras/` | `minimax_h3_*_turbo_8step_*`, Civitai MOSS / Anima / Illustrious LoRAs | `lightx2v` / Civitai |
 | `seedvr2/` | `seedvr2_ema_7b_sharp_*`, `seedvr2_ema_3b_*`, `ema_vae_fp16.safetensors` | `numz` / `AInVFX` |
 | `latent_upscale_models/` | `minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors` | HuggingFace |

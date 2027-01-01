@@ -136,6 +136,33 @@ curl -sSo result.png "DOWNLOAD_URL"
 
 两个任务在同一实例上顺序执行，各测一次。耗时不含开机和下载，显存通过 `nvidia-smi` 每 200 毫秒采样一次。T4 建议从单图开始，显存不足时将 `edit_resolution` 降到 768 或 512。10 张输入只做了节点校验，未在 T4 上实跑。
 
+### MiniMax H3 L4 原片
+
+在 L4 上生成视频用 `h3-l4`。先将首图上传至 `POST /api/uploads`，把返回的 `path` 放进 `keyframes`，再提交 `POST /api/tasks`。结果保存为 MP4。
+
+```json
+{
+  "workflow_id": "h3-l4",
+  "keyframes": ["YOUR_UPLOAD_PATH"],
+  "prompt": "integrated_multimodal_description: [Shot 1] A continuous medium close-up. The watchmaker slowly raises the watch to the window. The camera stays still.\n\noverall_soundscape: Soft ticking in a quiet room.\n\nnon_diegetic_music: None."
+}
+```
+
+默认输出 768×1344、5 秒、24 fps 的有声原片。可选参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `duration_seconds` | 5、8、10、12 或 15 |
+| `width`、`height` | 32 的倍数。横屏传 1344 和 768 |
+| `keyframe_frames` | 每张关键帧在成片中的帧号，省略时平均分布 |
+| `seed` | 固定种子 |
+
+步数、CFG、采样器、Shift 和适配器均已固定，传入其他值会报错。
+
+默认不超分。用户需要时，把原片的图库 id 作为 `source_video_id` 另提 `video-seedvr2`，或在本次请求中设置 `h3_output_resolution`（1080 或 2160）和 `h3_style`（`anime` 或 `live_action`），后者需另备超分模型。
+
+工作台管理员开机时，向 `POST /api/runtime/start` 传 `{"workflow_id": "h3-l4"}`，会自动选择 L4 并安装所需节点。设置与实测见 [H3 L4](H3_L4.md)。
+
 ### MiniMax H3 定帧短片
 
 先上传首帧。将返回的 `path` 放进下面的 `keyframes`，请求 `POST /api/tasks`。下载结果时保存为 MP4。

@@ -2,7 +2,32 @@ import { QWEN_EDIT_WORKFLOW } from './defaultParams.js';
 // ComfyUI nodes_minimax_h3.py: temporal_shape uses 17k+5 frames at 24 fps.
 export const H3_VIDEO_NODES=['MiniMaxH3ReferenceToVideo','MiniMaxH3ImageToVideo'];
 export const H3_T4_WORKFLOW='h3-fl2va-keyframes-t4-int8';
+export const H3_L4_WORKFLOW='h3-l4';
+export const videoDurations=[5,8,10,12,15];
+const longFrames=videoDurations.map(s=>s*24);
+export const h3FixedPresets = new Map([
+ [H3_T4_WORKFLOW,{tier:'t4',label:'T4 两步',gpu:'T4',steps:2,frames:[30,60],resolution:1080}],
+ [H3_L4_WORKFLOW,{tier:'l4',label:'L4 推荐',gpu:'L4',steps:2,frames:longFrames,resolution:0}],
+]);
 export const h3Upscalers={anime:'realesr-animevideov3.pth',live_action:'realesr-general-x4v3.pth'};
+export function defaultKeyframeWorkflow(workflows, runtime) {
+ const l4 = /\bL4\b/i.test(runtime?.actual_gpu || runtime?.gpu || '');
+ return (l4 && workflows.find(w => w.id === H3_L4_WORKFLOW)) ||
+  workflows.find(w => w.id === 'h3-fl2va-keyframes-8step-int8') ||
+  workflows.find(w => h3Mode(w) === 'keyframes') ||
+  workflows.find(w => h3Mode(w));
+}
+// Explicit editor action only. Never rewrite a submitted prompt or a replay.
+export function h3ShotPrompt(prompt) {
+ const text = String(prompt ?? '').trim();
+ if(!text || /(?:^|\n)\s*(integrated_multimodal_description|overall_soundscape|non_diegetic_music)\s*[:：]/i.test(text))return prompt;
+ const [, shot, audio] = text.match(/^([\s\S]*?)(?:\n[ \t]*(?:Audio|音效|声音)[ \t]*[:：]\s*([\s\S]+))?$/i);
+ if(!shot.trim())return prompt;
+ const prefix = /^\[Shot\s+\d+\]/i.test(shot) ? '' : '[Shot 1] ';
+ return 'integrated_multimodal_description: '+prefix+shot.trim()+
+  '\n\noverall_soundscape: '+(audio?.trim() || 'Natural ambience matching the scene.')+
+  '\n\nnon_diegetic_music: None.';
+}
 export function h3ExportModels(params) {
  return Number(params.h3_output_resolution)?[[h3Upscalers[params.h3_style||'anime'],'超分']]:[];
 }
@@ -14,12 +39,37 @@ export function h3NativeSize(item,base){
  const [w,h]=videoOrientation(base.width,base.height,item.width<item.height);
  return {width:w,height:h};
 }
-export function h3ShortClip(params,frames){
+export function h3FixedClip(params,frames){
+ const preset=h3FixedPresets.get(params.workflow_id||params.workflow);
  const next={...params,...videoTiming(frames/24),h3_output_frames:frames,
   actual_duration_seconds:frames/24,output_fps:24,frame_interp:'off',
-  h3_output_resolution:params.h3_output_resolution??1080,h3_style:params.h3_style||'anime'};
+  h3_output_resolution:params.h3_output_resolution??preset?.resolution??1080,h3_style:params.h3_style||'anime'};
  delete next.duration_seconds;
  return next;
+}
+// Keep the user's shot when comparing presets, but never carry a short timeline
+// into a long preset (or vice versa). Unset indices are spread over the new clip.
+export function switchKeyframePreset(current, target) {
+ const id = target.workflow_id;
+ const preset = h3FixedPresets.get(id);
+ const next = {...target, keyframes:h3Keyframes(current), prompt:current.prompt, seed:current.seed, video_crf:current.video_crf};
+ if(current.width>current.height && next.width<next.height)[next.width,next.height]=[next.height,next.width];
+ if(current.width && current.width===current.height)next.width=next.height=Math.min(next.width,next.height);
+ const frames = Number(current.h3_output_frames);
+ if(!frames){
+  const duration = Number(current.duration_seconds)*24;
+  return preset?.frames.includes(duration) ? h3FixedClip(next,duration) : next;
+ }
+ const count = preset && !preset.frames.includes(frames) ? preset.frames[0] : frames;
+ if(id==='h3-fl2va-keyframes-8step-int8') {
+  // A/B comparison should keep the same native canvas and VAE as the source.
+  next.width=current.width;
+  next.height=current.height;
+  if(current.video_vae)next.video_vae=current.video_vae;
+ }
+ // Entering an L4 preset must not carry over e.g. T4's default super-resolution.
+ return h3FixedClip({...next,h3_output_resolution:preset?.gpu==='L4'?0:current.h3_output_resolution,h3_style:current.h3_style,
+  keyframe_frames:count===frames?current.keyframe_frames:undefined},count);
 }
 export function h3ExportSize({width,height,h3_output_resolution}) {
  const edge=Number(h3_output_resolution);
@@ -39,7 +89,7 @@ export function h3Mode(w){
 export const h3Video=w=>!!h3Mode(w);
 export const videoResolutions=[['480p',864,480],['约 720p',1280,736],['768p',1344,768]];
 export const t4VideoResolutions=[['T4',960,544],['16∶9',1024,576],...videoResolutions];
-export const videoDurations=[5,8,10,12,15];
+export const l4VideoResolutions=[['544p',960,544],['576p · 16∶9',1024,576],['640p',1120,640],...videoResolutions];
 export const continueFrameOptions=[[5,'5 帧（约 0.21s · 推荐）'],[22,'22 帧（约 0.92s · 强惯性）']];
 export function videoOrientation(width,height,portrait=false){
  const short=Math.min(Number(width),Number(height));
@@ -122,9 +172,13 @@ export function videoPayload(params,workflow){
  const mode=h3Mode(workflow);
  if(mode){
   const original=Object.values(workflow.workflow).find(n=>H3_VIDEO_NODES.includes(n.class_type)).inputs;
-  const frames=Number(out.h3_output_frames??(workflow.id===H3_T4_WORKFLOW?30:0));
+  const preset=h3FixedPresets.get(workflow.id);
+  const defaultFrames=preset?.gpu==='L4' && out.duration_seconds!=null
+   ? Number(out.duration_seconds)*24 : preset?.frames[0];
+  const frames=Number(out.h3_output_frames??defaultFrames??0);
+  if(preset && out.h3_output_resolution==null)out.h3_output_resolution=preset.resolution;
   const timing=out.duration_seconds!=null?videoTiming(out.duration_seconds):{fps:24,length:5+17*Math.max(0,Math.ceil(((out.length??original.length??124)-5)/17-1e-9))};
-  const next=frames?h3ShortClip(out,frames):{...out,...timing,fps:24,actual_duration_seconds:timing.length/24};
+  const next=frames?h3FixedClip(out,frames):{...out,...timing,fps:24,actual_duration_seconds:timing.length/24};
   if(!frames){
    const frame_interp=parseFrameInterp(out.frame_interp);
    if(frame_interp){next.frame_interp=frame_interp;next.output_fps=frame_interp;}

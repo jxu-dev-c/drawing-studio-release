@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { demoApi, resetDemoState } from './demoApi.js';
 
-test('demoApi exposes all 42 public/builtin workflows and fetches details', async () => {
+test('demoApi exposes all 43 public/builtin workflows and fetches details', async () => {
   resetDemoState('/');
   const workflows = await demoApi('/api/workflows');
-  assert.equal(workflows.length, 42);
+  assert.equal(workflows.length, 43);
   const ids = new Set(workflows.map(w => w.id));
   assert.ok(ids.has('sdxl-txt2img'));
   assert.ok(ids.has('anima-base'));
@@ -14,10 +14,24 @@ test('demoApi exposes all 42 public/builtin workflows and fetches details', asyn
   assert.ok(ids.has('qwen-image-21-edit'));
   assert.ok(ids.has('h3-fl2va-keyframes-8step-int8'));
   assert.ok(ids.has('h3-fl2va-keyframes-t4-int8'));
+  assert.ok(ids.has('h3-l4'));
 
   const sft = await demoApi('/api/workflows/moss-sft');
   assert.equal(sft.id, 'moss-sft');
   assert.ok(sft.workflow);
+});
+
+test('the L4 demo pack only contains the models needed for native generation', async () => {
+  resetDemoState('/');
+  const { packs } = await demoApi('/api/models/catalog');
+  const pack = packs.find(p => p.id === 'h3-l4');
+  const status = await demoApi('/api/models/workflow-missing/h3-l4');
+  assert.deepEqual(pack.model_ids, status.already_installed.map(m => m.id));
+  assert.equal(pack.missing_count, 0);
+  assert.equal(status.already_installed.filter(m => m.kind === 'upscale_models').length, 0);
+  assert.equal(status.already_installed.length, 5);
+  assert.ok(status.already_installed.some(m => m.filename.includes('2step_dwd_adapter')));
+  assert.equal(packs.filter(p => p.id.startsWith('h3-l4')).length, 1);
 });
 
 test('demoApi manages runtime GPUs, models sync, and keys cleanly', async () => {

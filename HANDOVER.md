@@ -217,6 +217,7 @@
    - `width`、`height` 须为 **`32` 的正整数倍**（`32..16384`）。
    - 采样 `fps` 固定 **`24`**；`length`（`5..3600`）与 `duration_seconds` 自动向上对齐至 **`5 + 17k`**。
    - [T4 定帧短片](./docs/H3_T4.md) 的 `h3_output_frames` 选 30 或 60，`length` 分别为 39 或 73，按保留的成片时长裁切音画。关键帧按成片编号。
+   - [L4 推荐工作流 `h3-l4`](./docs/H3_L4.md) 使用 `duration_seconds`（5、8、10、12、15）或 `h3_output_frames`（120、192、240、288、360）。默认输出原片，模型套装不含超分。`POST /api/runtime/start` 传 `"workflow_id": "h3-l4"` 会选择 L4、安装固定版本的 piFlow 节点，并为长片预留主机内存。
    - `continue_frames`（路线 B 尾段续写）须满足 `17k + 5` 且严格小于本段总 `length`。
    - `ref_images` / `keyframes` 最多 **9 张**。
 2. **SeedVR2 视频精修（`video-seedvr2`）**：

@@ -1,4 +1,5 @@
-import { createInitialDemoState, makeDemoArtworkSvg, qwenEditModels } from './demoData.js';
+import { createInitialDemoState, h3L4Models, h3L4Pack, makeDemoArtworkSvg, qwenEditModels } from './demoData.js';
+import { H3_L4_WORKFLOW, h3ExportSize } from './h3Video.js';
 import { UNASSIGNED_PROJECT } from './galleryPagination.js';
 import { isVideoTask, taskTypeBadge } from './taskData.js';
 
@@ -203,8 +204,10 @@ function scheduleTaskProgress(taskId) {
     if (!t || t.status === 'cancelled') return;
     const n = ++state.seq;
     const isVid = isVideoTask(t);
-    const w = Number(t.params?.width) || (isVid ? 1280 : 896);
-    const h = Number(t.params?.height) || (isVid ? 736 : 1280);
+    const fixedClip = isVid && t.params?.h3_output_frames;
+    const [w, h] = fixedClip ? h3ExportSize(t.params) : [
+      Number(t.params?.width) || (isVid ? 1280 : 896), Number(t.params?.height) || (isVid ? 736 : 1280),
+    ];
     const proj = (t.params?.project || '').trim();
     if (proj && !state.customProjects.includes(proj)) state.customProjects.push(proj);
 
@@ -227,7 +230,7 @@ function scheduleTaskProgress(taskId) {
       media_type: isVid ? 'video' : 'image',
       width: w,
       height: h,
-      duration: isVid ? 3.0 : null,
+      duration: fixedClip ? fixedClip / 24 : isVid ? 3.0 : null,
       favorite: false,
       parent_id: null,
       tags: ['Demo生成', isVid ? '视频' : '图片'],
@@ -550,7 +553,8 @@ export async function demoApi(rawPath, options = {}) {
         logs: [...state.runtime.logs, { time: nowSec, message: '[Demo] Runtime stopped cleanly' }],
       };
     } else if (action === 'start' || action === 'restart' || action === 'reset') {
-      const nextGpu = body.gpu || state.runtime.gpu || 'G4';
+      const h3L4 = body.workflow_id === H3_L4_WORKFLOW;
+      const nextGpu = body.gpu || (h3L4 ? 'L4' : state.runtime.gpu || 'G4');
       const gpuMeta = state.gpus.gpus.find(g => g.id === nextGpu);
       const memGb = gpuMeta?.memory || 96;
       const candidateGpus = Array.isArray(body.fallback_gpus) && body.fallback_gpus.length
@@ -563,6 +567,7 @@ export async function demoApi(rawPath, options = {}) {
         ...state.runtime,
         state: 'ready',
         gpu: nextGpu,
+        h3_l4: action === 'start' ? h3L4 && nextGpu === 'L4' : !!state.runtime.h3_l4,
         actual_gpu: gpuMeta?.name || `NVIDIA ${nextGpu}`,
         mode: body.mode || state.runtime.mode || 'temporary',
         high_ram: nextHighRam,
@@ -631,7 +636,7 @@ export async function demoApi(rawPath, options = {}) {
       { id: 'moss-image-sft-int8', name: 'MOSS Image SFT (INT8)', filename: 'moss_image_sft_int8_convrot.safetensors', kind: 'diffusion_models', category: 'image', approx_gb: 5.04, notes: 'MOSS 主力底模' },
       { id: 'qwen3.5-9b-int8-convrot', name: 'Qwen3.5-9B Encoder (INT8)', filename: 'qwen3.5_9b_int8_convrot.safetensors', kind: 'text_encoders', category: 'image', approx_gb: 9.08, notes: 'MOSS 文本编码器' },
       { id: 'flux2-vae', name: 'FLUX.2 VAE', filename: 'flux2-vae.safetensors', kind: 'vae', category: 'image', approx_gb: 0.31, notes: 'MOSS VAE' },
-      { id: 'minimax-h3-fl2va-int8', name: 'MiniMax H3 FL2VA INT8', filename: 'minimax_h3_fl2va_pruned_int8_convrot.safetensors', kind: 'diffusion_models', category: 'video', approx_gb: 20.0, notes: 'H3 视频底模' },
+      ...h3L4Models,
       { id: 'rife49', name: 'RIFE 4.9 补帧权重', filename: 'rife49.pth', kind: 'vfi_models', category: 'video', approx_gb: 0.04, notes: '24fps 补帧' },
       { id: 'qwen4-heretic-v2-iq4xs-ninfer', name: 'Qwen4-35B-A3B Heretic V2 IQ4_XS', filename: 'Qwen4-35B-A3B-Heretic-V2-UD-IQ4_XS-MTP1207-Q5_K-DFlash2-Q8_0-Vision.ninfer', kind: 'llm', category: 'llm', approx_gb: 21.96, notes: 'L4 256K NInfer 主模型' },
       { id: 'qwen4-engram-iq4nl-ninfer', name: 'Qwen4 Engram IQ4_NL', filename: 'Qwen4-Engram-IQ4_NL.ninfer', kind: 'llm', category: 'llm', approx_gb: 11.52, notes: 'L4 RAM 词表' },
@@ -639,6 +644,12 @@ export async function demoApi(rawPath, options = {}) {
       { id: 'essay-humanizer-v2-9b-q4', name: 'Essay Humanizer v2.0 9B Q4_K_M', filename: 'Qwen3.5-9B-Base.Q4_K_M.gguf', kind: 'llm', category: 'llm', approx_gb: 5.83, notes: '9B 去 AI 味版本' },
     ].map(m => ({ ...m, installed: installedSet.has(m.filename) }));
     const packs = [
+      {
+        id: h3L4Pack.id, name: h3L4Pack.name, category: 'video', description: '默认 5 秒原片，最长 15 秒。',
+        model_ids: h3L4Pack.models.map(m => m.id),
+        total_gb: Number(h3L4Pack.models.reduce((n, m) => n + m.approx_gb, 0).toFixed(2)),
+        missing_count: h3L4Pack.models.filter(m => !installedSet.has(m.filename)).length,
+      },
       { id: 'qwen-image-21-edit', name: 'Qwen Image 2.1 Turbo 指令编辑', category: 'image', description: '八步图像编辑', model_ids: qwenEditModels.map(m => m.id), total_gb: 17.29, missing_count: 0 },
       { id: 'moss-sft', name: 'MOSS SFT 入门套装', category: 'image', description: 'MOSS SFT INT8 + Qwen3.5-9B + FLUX.2 VAE', model_ids: ['moss-image-sft-int8', 'qwen3.5-9b-int8-convrot', 'flux2-vae'], total_gb: 14.43, missing_count: 0 },
       { id: 'moss-sft-4step', name: 'MOSS SFT 四步蒸馏套装', category: 'image', description: '标准套装与四步 LoRA', model_ids: ['moss-image-sft-int8', 'qwen3.5-9b-int8-convrot', 'flux2-vae', 'moss-sft-4step-lora'], total_gb: 14.98, missing_count: 0 },
@@ -655,6 +666,12 @@ export async function demoApi(rawPath, options = {}) {
     return { already_installed: clone(qwenEditModels), downloadable: [], manual: [] };
   }
   if (path.startsWith('/api/models/workflow-missing/')) {
+    if (path.endsWith('/' + h3L4Pack.id)) {
+      const pack = h3L4Pack;
+      const installed = new Set(state.models.map(m => m.filename));
+      return clone({ already_installed: pack.models.filter(m => installed.has(m.filename)),
+        downloadable: pack.models.filter(m => !installed.has(m.filename)), manual: [] });
+    }
     return { already_installed: [{ filename: 'moss_image_sft_int8_convrot.safetensors', kind: 'diffusion_models' }], downloadable: [], manual: [] };
   }
   if (path === '/api/models/downloads' && method === 'GET') {

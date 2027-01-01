@@ -541,6 +541,17 @@ def _build_catalog_models() -> list[dict]:
             tags=['h3', 'video', 'upscale'],
         ),
         _entry(
+            'minimax-h3-pi15-2step-dwd',
+            'MiniMax H3 · pi-H3 1.5 两步 DWD FL2VA',
+            'pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors',
+            'loras', 'video', 'MiniMax H3',
+            repo_id='Lakonik/pi-H3',
+            revision='dc5e89e06d898f014f705e6b1108fa5b25f3b396',
+            sha256='486ec7a69badeafadc12876c6a45321f83dcbfb55775dd4f222e04657a3a9a5c',
+            approx_gb=2.19, tags=['h3', 'video', 'lora', 'l4'],
+            notes='供 h3-l4 工作流使用，需 ComfyUI-piFlow。',
+        ),
+        _entry(
             'minimax-h3-pi15-2step',
             'MiniMax H3 · pi-H3 1.5 两步 FL2VA',
             'minimax_pi_h3_1_5_2step_fl2va_pruned_rank_64_fp16.safetensors',
@@ -822,6 +833,16 @@ MODEL_PACKS = [
         'model_ids': ['krea2-turbo-fp8', 'qwen3vl-4b-fp8-scaled', 'qwen-image-vae', 'moss-image-base-bf16', 'qwen3.5-9b-int8-convrot', 'flux2-vae'],
     },
     {
+        'id': 'h3-l4',
+        'name': 'MiniMax H3 · L4 推荐',
+        'category': 'video',
+        'description': '默认生成 5 秒原片，最长 15 秒。只下载生成所需的五个文件。',
+        'model_ids': [
+            'minimax-h3-fl2va-int8', 'qwen3vl-32b-minimax-h3-awq', 'minimax-h3-audio-vae',
+            'minimax-h3-video-vae-int8', 'minimax-h3-pi15-2step-dwd',
+        ],
+    },
+    {
         'id': 'h3-t4',
         'name': 'MiniMax H3 T4 · 两步关键帧与高清导出',
         'category': 'video',
@@ -944,6 +965,7 @@ _MODEL_INPUT_KIND_HINTS = {
     'ckpt_name': 'checkpoints',
     'unet_name': 'diffusion_models',
     'lora_name': 'loras',
+    'adapter_name': 'loras',
     'clip_name': 'text_encoders',
     'clip_name1': 'text_encoders',
     'clip_name2': 'text_encoders',
