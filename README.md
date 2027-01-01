@@ -130,7 +130,7 @@
 | **Linux / VPS** | `docker compose up -d --build` | 单容器常驻，默认监听 `127.0.0.1:8790`，配合 Caddy/Nginx HTTPS 反代 |
 | **Android Termux** | 一行脚本 [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | 支持 `--lan` 局域网与 Termux:Widget 桌面图标，详见 [ops/README-TERMUX.md](./ops/README-TERMUX.md) |
 
-> **自动内置工作流**：自 `v1.0.49+` 起，后端启动时自动将仓库预置的 **34 个公开工作流 JSON + 8 个代码原生工作流（共 42 个）** 增量同步至 `data/workflows/`，**不再需要手动执行导入脚本**。
+> **自动内置工作流**：自 `v1.0.49+` 起，后端启动时自动将仓库预置的 **35 个公开工作流 JSON + 8 个代码原生工作流（共 43 个）** 增量同步至 `data/workflows/`，**不再需要手动执行导入脚本**。
 
 ### Docker VPS 启动示例
 
@@ -258,6 +258,8 @@ result = client.images.generate(
 
 **Qwen Image 2.1 Turbo 指令编辑**　绘图 → 切换工作流 → 搜索 `qwen-image-21-edit`，下载同名套装（约 17.3 GB）。先上传原图，再按需添加最多 9 张参考图。用中文描述要修改和保留的内容。采用 ComfyUI 原生节点和[官方 Turbo 采样方案](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_qwen_image_2_1_turbo_image_edit.json)。缺少 `TextEncodeQwenImage21` 时请更新 ComfyUI。标准内存 T4 已跑通单图和双图编辑，见 [实测数据与 API 示例](docs/API.md#qwen-image-21-turbo-指令编辑)。
 
+**NVIDIA L4 上的 MiniMax H3**　只需要一个工作流 `h3-l4`。在模型页下载同名套装，在机器页选择 L4 并勾选「H3 · L4 推荐」开机。之后打开「绘图 → 视频」会自动选中它。上传首图、写提示词即可生成 768×1344、5 秒、24 fps 的有声原片，也可选 8、10、12 或 15 秒。超分由你另行选择。参见 [设置与实测](docs/H3_L4.md)。
+
 **T4 上的 MiniMax H3**　绘图页选择「视频 → 路线 A → INT8 → T4 两步」。默认导出 30 帧，可改为 60 帧，按 24 fps 播放。可保存原片并在图库单独用 SeedVR2 精修，或在导出时超分至 1080p 或 4K。参见 [安装、实测和画质限制](docs/H3_T4.md)。
 
 **T4 上的 MOSS SFT**　标准 `moss-sft` 保留 28 步和负向词，在兼容的 T4 上通过数值校验后合并 SiTU 计算。需要快速预览时，可在绘图页选 `moss-sft-4step` 并下载配套 LoRA。蒸馏会改变构图、文字和手部细节。连续提交多个四步任务时默认两路并发，实测吞吐为逐张提交的 1.46 倍。详见 [T4 实测和复测方法](docs/MOSS_T4.md)。
@@ -297,7 +299,7 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 ## 进阶参考与技术细节
 
 <details>
-<summary>📦 预置 42 个工作流清单（8 个代码原生 + 34 个开源工作流）</summary>
+<summary>📦 预置 43 个工作流清单（8 个代码原生 + 35 个开源工作流）</summary>
 
 | 类别 | 数量 | 工作流 ID | 说明 |
 | :--- | :---: | :--- | :--- |
@@ -306,7 +308,7 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 | **MOSS Image & 双采** | 4 | `moss-base` / `moss-sft` / `moss-sft-4step` / `krea2-moss-dual` | MOSS Base (BF16)、MOSS SFT (INT8)、T4 四步蒸馏、Krea2 Turbo + MOSS 双采 |
 | **MOSS Civitai 风格** | 6 | `moss-civitai-3415950` / `3426609` / `3430983` / `3433283` / `3436193` / `3441491` | Oblivion CGI、3D Character Render、2.5D/3D、Blender 3D V2 等公开风格 |
 | **Anima / Illustrious** | 6 | `anima-base` / `pack-anima-seedvr2` / `pack-illustrious-seedvr2` / `hsr-style-1852115` / `3066017` / `3069004` | 纯净 `anima-base` 基础 preset 与串联 SeedVR2 精修画风 |
-| **MiniMax H3 视频全套** | 17 | `h3-fl2va-keyframes-*` (5) / `h3-fl2va-continue-*` (4) / `h3-studio-*-mystic-v5*` (6) / `h3-full-mystic-v5-*` (2) | 路线 A 关键帧、T4 短片、路线 B 尾段续写、Ref2V，提供 BF16/INT8 与 8 步 Turbo/20 步高画质 |
+| **MiniMax H3 视频全套** | 18 | `h3-l4` / `h3-fl2va-keyframes-*` (5) / `h3-fl2va-continue-*` (4) / `h3-studio-*-mystic-v5*` (6) / `h3-full-mystic-v5-*` (2) | 路线 A 关键帧、T4 短片、L4 推荐、路线 B 尾段续写、Ref2V，提供 BF16/INT8 与 8 步 Turbo/20 步高画质 |
 
 </details>
 
@@ -322,6 +324,7 @@ curl -sS -X POST "$DRAWING_URL/api/tasks" \
 | `checkpoints/` | `wai_illustrious_sdxl_v17.safetensors` / `sd_xl_base_1.0.safetensors` | Civitai / HuggingFace |
 | `text_encoders/` | `qwen3.5_9b_int8_convrot.safetensors` / `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` / `qwen3vl_4b_fp8_scaled.safetensors` | HuggingFace |
 | `vae/` | `flux2-vae.safetensors` / `qwen_image_vae.safetensors` / `minimax_h3_*_vae_*` | HuggingFace |
+| `loras/` | `pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors` | [Lakonik/pi-H3](https://huggingface.co/Lakonik/pi-H3/tree/dc5e89e06d898f014f705e6b1108fa5b25f3b396) |
 | `loras/` | `minimax_h3_*_turbo_8step_*`、Civitai MOSS / Anima / Illustrious 系列 LoRA | `lightx2v` / Civitai |
 | `seedvr2/` | `seedvr2_ema_7b_sharp_*` / `seedvr2_ema_3b_*` / `ema_vae_fp16.safetensors` | `numz` / `AInVFX` |
 | `latent_upscale_models/` | `minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors` | HuggingFace |

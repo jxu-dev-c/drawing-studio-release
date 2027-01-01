@@ -9,6 +9,7 @@ import {
   effectiveGpuVramGb,
 } from '../machineState';
 import { taskTitle, taskTypeBadge, taskCostDisplay, formatCu } from '../taskData';
+import { H3_L4_WORKFLOW } from '../h3Video';
 
 const GPU_HINTS = {
   G4: '96 GB 显存 · 177 GB 内存 · 视频与精修首推',
@@ -22,13 +23,14 @@ const GPU_HINTS = {
 
 const DEFAULT_FALLBACK_ORDER = ['G4', 'H100', 'A100', 'L4', 'T4'];
 
-export default function Machine({ runtime, runtimeError, runtimeAction, settings, tasks, models = [], workflows = [], refresh, openSettings }) {
+export default function Machine({ runtime, runtimeError, runtimeAction, settings, tasks, models = [], workflows = [], workflowId, refresh, openSettings }) {
   const [gpus, setGpus] = useState([]);
   const [gpuInfo, setGpuInfo] = useState(null);
   const [gpu, setGpu] = useState('');
   const [mode, setMode] = useState(settings.mode || 'temporary');
   const [colabAccount, setColabAccount] = useState(runtime?.colab_account || settings?.active_colab_account || 'default');
   const [highRam, setHighRam] = useState(() => Boolean(runtime?.high_ram ?? settings?.high_ram));
+  const [h3L4, setH3L4] = useState(false);
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const [gpuStrategy, setGpuStrategy] = useState('single');
   const [fallbackGpus, setFallbackGpus] = useState(['G4', 'H100', 'A100', 'L4']);
@@ -141,6 +143,13 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
   }, [settings?.high_ram, active]);
 
   const selectedGpuUpper = String(gpu || '').toUpperCase();
+  const l4Available = gpus.some(g => (typeof g === 'string' ? g : g.id || g.name) === 'L4');
+  useEffect(() => {
+    if (!active && l4Available && workflowId === H3_L4_WORKFLOW) {
+      setGpu('L4');
+      setH3L4(true);
+    }
+  }, [active, l4Available, workflowId]);
   const highRamSupported = gpuStrategy === 'fallback'
     ? [gpu, ...fallbackGpus].filter(Boolean).some(id => isHighRamToggleableGpu(id))
     : isHighRamToggleableGpu(selectedGpuUpper);
@@ -376,6 +385,14 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
             </label>
           </Field>
 
+          {selectedGpuUpper === 'L4' && !active && (
+            <Field label="视频工作流" hint="本次开机安装 Lakonik/ComfyUI-piFlow 1.4.4，已有版本会保留。">
+              <label className="row">
+                <input type="checkbox" checked={h3L4} onChange={e => setH3L4(e.target.checked)} />
+                H3 · L4 推荐
+              </label>
+            </Field>
+          )}
           <div className="mode-options">
             {[
               ['temporary', '临时模式', `空闲 ${settings.idle_minutes ?? 60} 分钟自动关闭，省额度`],
@@ -520,6 +537,7 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
                     max_retries: autoRetry ? Math.max(1, Number(maxRetries) || 20) : 0,
                     retry_interval: Math.max(15, Number(retryInterval) || 30),
                     high_ram: highRamSupported ? Boolean(highRam) : undefined,
+                    workflow_id: selectedGpuUpper === 'L4' && h3L4 ? H3_L4_WORKFLOW : undefined,
                   })
                 }
                 disabled={!canStart || !gpu || !!busy || switchingAccount}

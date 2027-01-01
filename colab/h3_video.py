@@ -2,6 +2,10 @@
 
 from fractions import Fraction
 
+SHORT_FRAMES = (30, 60)
+LONG_FRAMES = tuple(24 * seconds for seconds in (5, 8, 10, 12, 15))
+EXPORT_FRAMES = SHORT_FRAMES + LONG_FRAMES
+
 
 def output_size(width, height, resolution):
     """H3 rounds native sizes to 32. Restore standard 16:9 exports without stretching."""
@@ -17,8 +21,8 @@ def output_size(width, height, resolution):
 
 def trim_components(native, frames):
     """Keep the requested leading frames and the same interval of audio."""
-    if native.frame_rate != 24 or len(native.images) < frames or frames not in (30, 60):
-        raise ValueError("H3 requires 30 or 60 frames from a sufficiently long 24 fps source")
+    if native.frame_rate != 24 or frames not in EXPORT_FRAMES or len(native.images) < frames:
+        raise ValueError("H3 requires a supported frame count and a sufficiently long 24 fps source")
     audio = native.audio
     if audio is not None:
         samples = round(frames * audio["sample_rate"] / 24)
@@ -72,7 +76,7 @@ class DrawingStudioH3Video:
     @classmethod
     def INPUT_TYPES(cls):
         return {
-            "required": {"video": ("VIDEO",), "frames": ([30, 60],), "resolution": ([0, 1080, 2160],)},
+            "required": {"video": ("VIDEO",), "frames": (list(EXPORT_FRAMES),), "resolution": ([0, 1080, 2160],)},
             "optional": {"upscale_model": ("UPSCALE_MODEL",)},
         }
 

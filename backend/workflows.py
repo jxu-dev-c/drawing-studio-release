@@ -28,6 +28,8 @@ import secrets
 import tempfile
 from datetime import datetime, timezone
 
+from colab.h3_video import EXPORT_FRAMES, LONG_FRAMES, SHORT_FRAMES
+
 
 class WorkflowError(ValueError):
     def __init__(self, message, *, details=None):
@@ -268,6 +270,7 @@ MODEL_LOADERS = {
     "TripleCLIPLoader": {"clip_name1": "text_encoders", "clip_name2": "text_encoders", "clip_name3": "text_encoders"},
     "LoraLoader": {"lora_name": "loras"},
     "LoraLoaderModelOnly": {"lora_name": "loras"},
+    "Load LakonLab Adapter": {"adapter_name": "loras"},
     "VAELoader": {"vae_name": "vae"},
     "UpscaleModelLoader": {"model_name": "upscale_models"},
     "SeedVR2LoadDiTModel": {"model": "seedvr2"},
@@ -831,7 +834,37 @@ def parse_frame_interp(value):
 H3_VIDEO_NODES = ("MiniMaxH3ReferenceToVideo", "MiniMaxH3ImageToVideo")
 QWEN_EDIT_WORKFLOW = "qwen-image-21-edit"
 H3_T4_WORKFLOW = "h3-fl2va-keyframes-t4-int8"
+H3_L4_WORKFLOW = "h3-l4"
+H3_FIXED_STEPS = {H3_T4_WORKFLOW: 2, H3_L4_WORKFLOW: 2}
 H3_UPSCALERS = {"anime": "realesr-animevideov3.pth", "live_action": "realesr-general-x4v3.pth"}
+
+
+def _h3_fixed_params(ident, params):
+    steps = H3_FIXED_STEPS[ident]
+    name = "H3 T4" if ident == H3_T4_WORKFLOW else "H3 L4"
+    fixed = {"steps": steps, "cfg": 1.0, "sampler": "euler", "scheduler": "manual",
+             "negative_prompt": "", "denoise": 1.0}
+    for key, value in fixed.items():
+        if isinstance(params.get(key), bool) or params.get(key) not in (None, "", value):
+            raise WorkflowError(f"{name} 工作流固定 {key}={value!r}")
+    if params.get("loras") or params.get("shift") is not None or params.get("sampler_name") not in (None, "", "euler"):
+        raise WorkflowError(f"{name} 工作流使用固定的 LoRA、Euler 和 Shift")
+    params.update(fixed)
+    if ident == H3_L4_WORKFLOW and params.get("duration_seconds") is not None:
+        if params.get("h3_output_frames") is not None:
+            raise WorkflowError("H3 L4 请只指定成片时长或总帧数之一")
+        seconds = params.pop("duration_seconds")
+        for frames in LONG_FRAMES:
+            if seconds in (frames // 24, str(frames // 24)):
+                params["h3_output_frames"] = frames
+                break
+        else:
+            raise WorkflowError("H3 L4 成片时长可选 5、8、10、12 或 15 秒")
+    # Saved jobs include both the delivery count and padded native length.
+    if params.get("h3_output_frames") is None:
+        length = params.get("length")
+        params["h3_output_frames"] = length if length is not None else (
+            SHORT_FRAMES[0] if ident == H3_T4_WORKFLOW else LONG_FRAMES[0])
 
 
 def apply_h3_export(prompt, params):
@@ -1156,24 +1189,15 @@ class WorkflowStore:
         h3_ref_nodes = [(key, node) for key, node in h3_nodes if node.get("class_type") == "MiniMaxH3ReferenceToVideo"]
         h3_i2v_nodes = [(key, node) for key, node in h3_nodes if node.get("class_type") == "MiniMaxH3ImageToVideo"]
         h3_continue_mode = bool(h3_i2v_nodes and any(n.get("class_type") == "LoadVideo" for n in record.get("workflow", {}).values()))
-        if ident == H3_T4_WORKFLOW:
-            fixed = {"steps": 2, "cfg": 1.0, "sampler": "euler", "scheduler": "manual",
-                     "negative_prompt": "", "denoise": 1.0}
-            for key, value in fixed.items():
-                if isinstance(p.get(key), bool) or p.get(key) not in (None, "", value):
-                    raise WorkflowError(f"H3 T4 两步工作流固定 {key}={value!r}")
-            if p.get("loras") or p.get("shift") is not None or p.get("sampler_name") not in (None, "", "euler"):
-                raise WorkflowError("H3 T4 两步工作流使用固定的 LoRA、Euler 和 Shift")
-            p.update(fixed)
-            # Short-clip clients may supply the requested count as length.
-            # Saved jobs carry the explicit count plus the padded native length.
-            if p.get("h3_output_frames") is None:
-                p["h3_output_frames"] = p.get("length", 30)
+        if ident in H3_FIXED_STEPS:
+            _h3_fixed_params(ident, p)
         if h3_nodes:
             frames = p.get("h3_output_frames")
             if frames is not None:
-                if frames not in (30, "30", 60, "60"):
-                    raise WorkflowError("H3 成片总帧数须为 30 或 60")
+                choices = LONG_FRAMES if ident == H3_L4_WORKFLOW else (
+                    SHORT_FRAMES if ident == H3_T4_WORKFLOW else EXPORT_FRAMES)
+                if frames not in choices and frames not in map(str, choices):
+                    raise WorkflowError("H3 成片总帧数可选 " + "、".join(map(str, choices)))
                 if (parse_frame_interp(p.get("frame_interp")) or p.get("duration_seconds") is not None
                         or p.get("output_fps") not in (None, 24, "24")):
                     raise WorkflowError("H3 定帧导出固定 24 fps，不能同时指定时长或补帧")

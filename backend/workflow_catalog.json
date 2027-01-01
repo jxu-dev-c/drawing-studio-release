@@ -33,6 +33,7 @@
     "h3-fl2va-continue-*": {"group": "video", "keywords": "视频续写 视频延长 extend source_video", "usage": "视频续写，传 source_video 和 prompt，可用 keyframes 引导"},
     "h3-fl2va-keyframes-*": {"group": "video", "keywords": "图生视频 首尾帧 关键帧", "usage": "按时长生成视频，传 keyframes、prompt 和 duration_seconds"},
     "h3-fl2va-keyframes-t4-int8": {"group": "video", "usage": "关键帧短片，传 prompt、keyframes 和 h3_output_frames（30 或 60）", "keywords": "图生视频 首尾帧"},
+    "h3-l4": {"group": "video", "usage": "NVIDIA L4 推荐的 H3。传 prompt 和 keyframes，默认 5 秒原片。duration_seconds 可选 5、8、10、12 或 15。仅按用户选择超分", "keywords": "MiniMax H3 L4 推荐 关键帧 图生视频 首尾帧 动漫 真人 INT8"},
     "h3-full-mystic-v5-reference": {"group": "video", "keywords": "参考图生成视频 reference ref_images", "usage": "传 prompt 和 ref_images，纯文字时传空数组"},
     "h3-full-mystic-v5-text": {"group": "video", "keywords": "文生视频 text", "usage": "传 prompt 和 ref_images，纯文字时传空数组"},
     "h3-studio-*": {"group": "video", "keywords": "参考图生成视频 reference ref_images", "usage": "传 prompt 和 ref_images，纯文字时传空数组"}

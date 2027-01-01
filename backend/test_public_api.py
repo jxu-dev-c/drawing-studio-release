@@ -129,6 +129,26 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task.status_code, 202)
         self.assertEqual(self.db.get('tasks', task.json()['id'])['params']['workflow_id'], item['id'])
 
+    async def test_l4_catalog_and_keyframe_submission(self):
+        self.workflows.sync_bundled(Path(__file__).resolve().parents[1] / 'workflows')
+        result = await self.api.get('/api/workflow-catalog?group=video&q=L4', headers=self.one)
+        items = {w['id']: w for w in result.raise_for_status().json()['items']}
+        self.assertEqual(set(items), {'h3-l4'})
+        item = items['h3-l4']
+        self.assertIn('duration_seconds', item['usage'])
+        paths = []
+        for color in ('green', 'blue', 'red'):
+            upload = await self.api.post('/api/uploads', headers=self.one, files={'file': ('a.png', png(color), 'image/png')})
+            paths.append(upload.raise_for_status().json()['path'])
+        payload = {'workflow_id': item['id'], 'keyframes': paths, 'prompt': 'Color study', 'duration_seconds': 5}
+        task = await self.api.post('/api/tasks', headers=self.one, json=payload)
+        self.assertEqual(task.status_code, 202, task.text)
+        saved = self.db.get('tasks', task.json()['id'])
+        self.assertEqual(saved['params']['keyframe_frames'], [0, 60, 119])
+        self.assertEqual(saved['prompt']['20']['inputs']['length'], 124)
+        self.assertEqual(saved['prompt']['h3_export']['inputs']['frames'], 120)
+        self.assertEqual((await self.api.post('/api/tasks', headers=self.two, json=payload)).status_code, 404)
+
     async def test_workflow_catalog_live_visibility_and_new_models(self):
         self.workflows.sync_bundled(Path(__file__).resolve().parents[1] / 'workflows')
         self.workflows.save({'id': 'next-model', 'name': 'New Ink', 'mode': 'api',

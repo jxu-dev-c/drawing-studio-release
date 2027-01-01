@@ -21,7 +21,7 @@ from .runtime import AdapterError, JupyterConnectionError, Runtime
 from .tasks import Tasks
 from .workflows import H3_T4_WORKFLOW, H3_UPSCALERS, WorkflowError, WorkflowStore
 from colab.h3_video import output_size, trim_components
-from ops.benchmark_h3 import BASE, CASES, execution_stats, native_size, read_state, reference_cases, verify_streams
+from ops.benchmark_h3 import BASE, CASES, VIDEO_VAE, execution_stats, native_size, read_state, reference_cases, verify_streams
 
 
 class H3T4Tests(unittest.IsolatedAsyncioTestCase):
@@ -228,11 +228,13 @@ class H3ExportTests(unittest.TestCase):
             execution_stats(history, graph)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
-            args = SimpleNamespace(inputs=path, reference=path, cases=['cel'], resolution=1080, frames=30)
+            args = SimpleNamespace(workflow=H3_T4_WORKFLOW, canvas=None, inputs=path, reference=path,
+                                   cases=['cel'], resolution=1080, frames=30)
             (path / 'cel.png').write_bytes(b'image')
             case = CASES['cel']
             ref = dict(case='cel', workflow=BASE, steps=8, seed=case['seed'], style='anime', fps=24,
                        width=1080, height=1920, native_width=544, native_height=960, frames=30, native_frames=39,
+                       video_vae=VIDEO_VAE, crf=15,
                        prompt_sha256=hashlib.sha256(case['prompt'].encode()).hexdigest(),
                        input_sha256=hashlib.sha256(b'image').hexdigest(), gen_s=10, comfy_s=9, end_to_end_s=12)
             target = path / 'timings.jsonl'

@@ -992,8 +992,13 @@ async def runtime_logs():
 @app.post('/api/runtime/start', status_code=202)
 async def start_runtime(request: Request):
     from .runtime import HIGH_RAM_FIXED_GPUS, normalize_colab_account_id
+    from .workflows import H3_L4_WORKFLOW
     body = await request.json()
-    gpu, mode = body.get('gpu', 'G4'), body.get('mode', settings().get('mode', 'temporary'))
+    h3_l4 = body.get('workflow_id') == H3_L4_WORKFLOW
+    gpu = body.get('gpu', 'L4' if h3_l4 else 'G4')
+    mode = body.get('mode', settings().get('mode', 'temporary'))
+    if h3_l4 and str(gpu).strip().upper() != 'L4':
+        raise HTTPException(400, 'h3-l4 开机预设需要 L4，请省略 gpu 或选择 L4')
     raw_account = body.get('account_id') or body.get('colab_account')
     account_id = None
     if raw_account is not None and str(raw_account).strip() != '':
@@ -1030,7 +1035,7 @@ async def start_runtime(request: Request):
     if settings_patch:
         db.save('settings', {'id': 'main', **settings_patch})
     _reset_gpu_model_states(reason='runtime_starting', new_endpoint='')
-    spawn(runtime.start(gpu, mode, reserved=True, account_id=account_id, **policy_kwargs))
+    spawn(runtime.start(gpu, mode, reserved=True, account_id=account_id, h3_piflow=h3_l4, **policy_kwargs))
     return accepted
 
 

@@ -135,6 +135,10 @@ client.images.edit(
 
 用 `/api/tasks` 改图时，先把文件以表单字段 `file` 上传到 `POST /api/uploads`，再把返回的 `path` 填入 `input_image`，并设置 `"mode": "img2img"`。使用蒙版时再上传蒙版，填入 `mask`，并设置 `"mode": "inpaint"`。不接受 base64 和外部网址。
 
+## 关键帧视频
+
+在 L4 上生成视频用 `h3-l4`。只需传 `workflow_id`、`prompt` 和 `keyframes`（`/api/uploads` 返回的路径，按时间顺序），默认得到 5 秒、24 fps 的有声原片。要更长时加 `duration_seconds`，可选 8、10、12 或 15。其他采样参数都已固定，无需传。只有用户明确要求超分时，才传高清导出参数或另提 SeedVR2 任务。详见 [L4 原片示例](API.md#minimax-h3-l4-原片)。
+
 T4 关键帧短片使用 `h3-fl2va-keyframes-t4-int8`。按顺序把素材路径放入 `keyframes`，把整段帧数填入 `h3_output_frames`（30 或 60）。保持 24 fps，省略时长、补帧、采样和 LoRA 参数。用 `h3_output_resolution` 选择短边 1080 或 2160，用 `h3_style` 选择 `anime` 或 `live_action`。详见 [H3 定帧导出](H3_T4.md)。
 
 视频工作流只用 `/api/tasks` 调用。结果是视频文件，按 `media_kind` 和实际类型保存，不要一律存成 `.png`。

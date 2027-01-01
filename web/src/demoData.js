@@ -1,7 +1,23 @@
 import demoWorkflows from './demoWorkflows.json' with { type: 'json' };
 import h3T4 from '../../workflows/h3-fl2va-keyframes-t4-int8.json' with { type: 'json' };
+import h3L4 from '../../workflows/h3-l4.json' with { type: 'json' };
 import qwenEdit from '../../workflows/qwen-image-21-edit.json' with { type: 'json' };
 import mossFourStep from '../../workflows/moss-sft-4step.json' with { type: 'json' };
+import { h3Upscalers } from './h3Video.js';
+
+export const h3L4Models = [
+  { id: 'minimax-h3-fl2va-int8', name: 'MiniMax H3 FL2VA (INT8)', kind: 'diffusion_models', filename: h3L4.workflow['10'].inputs.unet_name, approx_gb: 20.97 },
+  { id: 'qwen3vl-32b-minimax-h3-awq', name: 'Qwen3-VL 32B H3', kind: 'text_encoders', filename: h3L4.workflow['12'].inputs.clip_name, approx_gb: 15.69 },
+  { id: 'minimax-h3-audio-vae', name: 'H3 音频 VAE', kind: 'vae', filename: h3L4.workflow['14'].inputs.vae_name, approx_gb: 0.61 },
+  { id: 'minimax-h3-video-vae-int8', name: 'H3 视频 VAE', kind: 'vae', filename: h3L4.workflow['13'].inputs.vae_name, approx_gb: 2.81 },
+  { id: 'minimax-h3-pi15-2step-dwd', name: 'pi-H3 1.5 两步 DWD', kind: 'loras', filename: h3L4.workflow['11'].inputs.adapter_name, approx_gb: 2.19 },
+  { id: 'realesr-animevideov3', name: 'Real-ESRGAN 动漫', kind: 'upscale_models', filename: h3Upscalers.anime, approx_gb: 0.003 },
+  { id: 'realesr-general-x4v3', name: 'Real-ESRGAN 真人', kind: 'upscale_models', filename: h3Upscalers.live_action, approx_gb: 0.005 },
+].map(m => ({ ...m, family: 'MiniMax H3', category: 'video' }));
+
+export const h3L4Pack = {
+  id: h3L4.id, name: h3L4.name, models: h3L4Models.filter(m => m.kind !== 'upscale_models'),
+};
 
 export const qwenEditModels = [
   { id: 'qwen-image-2.1-turbo-int8', name: 'Qwen Image 2.1 Turbo', kind: 'diffusion_models', filename: qwenEdit.workflow['1'].inputs.unet_name, approx_gb: 7.26 },
@@ -155,7 +171,8 @@ function makeGalleryItem({
 export function createInitialDemoState(baseUrl = '/') {
   const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
 
-  const workflows = structuredClone([...demoWorkflows.filter(w => ![mossFourStep.id, h3T4.id, qwenEdit.id].includes(w.id)), mossFourStep, h3T4, qwenEdit]);
+  const bundled = [mossFourStep, h3T4, h3L4, qwenEdit];
+  const workflows = structuredClone([...demoWorkflows.filter(w => !bundled.some(b => b.id === w.id)), ...bundled]);
 
   const models = [
     {
@@ -211,19 +228,13 @@ export function createInitialDemoState(baseUrl = '/') {
       tags: ['Krea2', 'Turbo', 'Dual-Sample'],
       description: '用于 Krea2 + MOSS 双采工作流的极速构图阶段 UNET。',
     },
-    {
-      id: 'minimax-h3-fl2va-int8',
-      name: 'MiniMax H3 FL2VA (INT8)',
-      filename: 'minimax_h3_fl2va_pruned_int8_convrot.safetensors',
-      kind: 'diffusion_models',
-      family: 'MiniMax H3',
-      size: 14200000000,
-      status: 'ready',
-      installed_in_comfy: true,
-      favorite: true,
-      tags: ['MiniMax-H3', 'I2V', 'Video'],
-      description: '支持首尾/多关键帧时间轴与路线 B 尾段惯性续写的 H3 音视频生成模型。',
-    },
+    ...h3L4Models.map(m => ({
+      ...m, size: m.approx_gb * 1e9, status: 'ready', installed_in_comfy: true,
+      ...(m.kind === 'diffusion_models' && {
+        favorite: true, tags: ['MiniMax-H3', 'I2V', 'Video'],
+        description: '支持首尾/多关键帧时间轴与路线 B 尾段惯性续写的 H3 音视频生成模型。',
+      }),
+    })),
     {
       id: 'minimax-h3-ref2va-int8',
       name: 'MiniMax H3 Ref2VA (INT8)',

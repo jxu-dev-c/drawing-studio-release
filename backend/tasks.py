@@ -44,7 +44,7 @@ from urllib.parse import urlencode
 from .database import task_summary, slim_task_result
 from .runtime import AdapterError
 from .workflows import (
-    H3_T4_WORKFLOW, MODEL_LOADERS, QWEN_EDIT_WORKFLOW, WorkflowError, adapt_save_video,
+    H3_FIXED_STEPS, H3_L4_WORKFLOW, MODEL_LOADERS, QWEN_EDIT_WORKFLOW, WorkflowError, adapt_save_video,
     adapt_seedvr2, combo_choices, has_node_input, now,
 )
 from .gallery import normalize_project_name, record_project
@@ -337,8 +337,9 @@ class Tasks:
         config = self.db.get("settings", "main") or {}
         defaults = copy.deepcopy(config.get("generation_defaults", {}))
         defaults.update((selected or {}).get("defaults", {}))
-        target_workflow = p.get("workflow") or p.get("workflow_id") or defaults.get("workflow_id")
-        if target_workflow in ("moss-sft-4step", H3_T4_WORKFLOW, QWEN_EDIT_WORKFLOW):
+        target_workflow = p.get("workflow") or p.get("workflow_id") or defaults.get("workflow_id") or defaults.get("workflow")
+        fixed_h3 = isinstance(target_workflow, str) and target_workflow in H3_FIXED_STEPS
+        if fixed_h3 or target_workflow in ("moss-sft-4step", QWEN_EDIT_WORKFLOW):
             # General sampling defaults do not apply to the distilled graphs.
             # Explicit request parameters still go through workflow validation.
             for field in ("steps", "cfg", "sampler", "sampler_name", "scheduler", "shift",
@@ -347,8 +348,12 @@ class Tasks:
         if target_workflow == QWEN_EDIT_WORKFLOW:
             for field in ("n", "batch_size", "ref_images", "image", "input_image", "mask", "prompt"):
                 defaults.pop(field, None)
-        if target_workflow == H3_T4_WORKFLOW:
+        if fixed_h3:
             for field in ("width", "height", "size", "fps", "output_fps", "duration_seconds", "frame_interp", "length"):
+                defaults.pop(field, None)
+        if target_workflow == H3_L4_WORKFLOW:
+            # Starting an L4 generation must never opt in to an unrelated enhancement default.
+            for field in ("h3_output_frames", "h3_output_resolution", "h3_style", "video_vae", "upscale"):
                 defaults.pop(field, None)
         defaults.update(p)
         if not defaults.get("vae") and (selected or {}).get("default_vae"):
@@ -1025,7 +1030,8 @@ class Tasks:
 
     async def _execute(self, row, port=8188):
         params = row.get('params') or {}
-        reuse = (params.get('workflow_id') or params.get('workflow')) in (H3_T4_WORKFLOW, MOSS_FAST_WORKFLOW)
+        workflow = params.get('workflow_id') or params.get('workflow')
+        reuse = workflow in H3_FIXED_STEPS or workflow == MOSS_FAST_WORKFLOW
         channel = getattr(self.runtime, 'task_channel', None) if reuse else None
         async with channel() if channel else nullcontext():
             try:
@@ -1093,6 +1099,12 @@ class Tasks:
                 if "DrawingStudioH3Video" in missing:
                     raise WorkflowError("当前 GPU 缺少内置 H3 定帧导出节点，请在更新工作台后到机器页重启 ComfyUI",
                                         details={"missing_nodes": missing})
+                if {"Load LakonLab Adapter", "DWD Decode"}.intersection(missing):
+                    raise WorkflowError("当前实例缺少 ComfyUI-piFlow。请在机器页选择 L4 并启用「H3 · L4 推荐」后开机",
+                                        details={"missing_nodes": missing})
+                if "BlockSparseAttention" in missing:
+                    raise WorkflowError("请将 ComfyUI 更新至支持 Spark-Attn 的版本（0.48.0 或更高）",
+                                        details={"missing_nodes": missing})
                 raise WorkflowError("ComfyUI 缺少节点: " + ", ".join(missing) + "；请安装对应扩展或导入兼容的 API 工作流", details={"missing_nodes": missing})
 
             missing_models = self._missing_models(row, info)
@@ -1136,7 +1148,10 @@ class Tasks:
                                 continue  # local input is uploaded before native validation
                             choices = combo_choices(spec)
                             if choices is not None and value is not None and not isinstance(value, list) and value not in choices:
-                                errs.append(f"{node_id}.{field} 不在 ComfyUI 可选项中: {value}")
+                                if node["class_type"] == "DrawingStudioH3Video" and field == "frames":
+                                    errs.append(f"当前 H3 导出节点不支持 {value} 帧。请更新工作台并在机器页重启 ComfyUI")
+                                else:
+                                    errs.append(f"{node_id}.{field} 不在 ComfyUI 可选项中: {value}")
                 return adapted, errs
 
             adapted_prompt, errors = _adapt_and_validate(base_prompt, info, row.get("params"))

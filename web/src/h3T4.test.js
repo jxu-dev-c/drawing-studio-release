@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fast from '../../workflows/h3-fl2va-keyframes-t4-int8.json' with { type: 'json' };
 import bf16 from '../../workflows/h3-fl2va-keyframes-8step-bf16.json' with { type: 'json' };
 import base from '../../workflows/h3-fl2va-keyframes-8step-int8.json' with { type: 'json' };
-import { h3ExportSize, h3ExportModels, h3NativeSize, h3ShortClip, t4VideoResolutions, videoPayload } from './h3Video.js';
+import { h3ExportSize, h3ExportModels, h3NativeSize, h3FixedClip, t4VideoResolutions, videoPayload } from './h3Video.js';
 import { workflowParams, collectMissingWorkflowModels, findH3Workflow, getH3Availability,
   taskSpecLine, workflowSupportsLora, h3VariantMeta } from './taskData.js';
 
@@ -35,7 +35,7 @@ test('the T4 tier is opt-in and bound to the INT8 keyframe graph', () => {
 });
 
 test('switching to 60 frames preserves the last visible anchor, audio duration and rate', () => {
-  const params = h3ShortClip({ ...workflowParams(base, []), frame_interp: 60, output_fps: 60,
+  const params = h3FixedClip({ ...workflowParams(base, []), frame_interp: 60, output_fps: 60,
     keyframes: ['a.png', 'b.png', 'c.png'], h3_output_resolution: 2160, h3_style: 'live_action' }, 60);
   const p = videoPayload(params, base);
   assert.equal(p.h3_output_frames, 60);

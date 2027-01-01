@@ -4,7 +4,7 @@ import { api, list, post, resetDemo } from './api';
 import { IconButton, ErrorBox, ErrorBoundary, Status, TaskStatus, TaskProgress, isTaskActive, taskStage } from './ui';
 import Machine from './pages/Machine';
 import LlmStudio from './pages/LlmStudio';
-import { H3_T4_WORKFLOW, h3NativeSize, videoPayload } from './h3Video';
+import { h3FixedPresets, h3NativeSize, videoPayload } from './h3Video';
 import { workflowParams, formatCu, normalizeTasksResponse, upsertTaskList, validTasks, taskTitle, h3VariantMeta, cleanModelName } from './taskData';
 import { QWEN_EDIT_WORKFLOW } from './defaultParams';
 import Draw, { defaultParams } from './pages/Draw';
@@ -421,7 +421,7 @@ export default function App({ session, onLogout }) {
   const keyframeFromVideo = async (item, framePath) => {
     const srcWorkflowId = String(item?.params?.workflow_id || item?.params?.workflow || '');
     const preferInt8 = srcWorkflowId.includes('int8') || String(item?.params?.model || '').toLowerCase().includes('int8');
-    const target = (srcWorkflowId === H3_T4_WORKFLOW && workflows.find(w => w.id === srcWorkflowId))
+    const target = (h3FixedPresets.has(srcWorkflowId) && workflows.find(w => w.id === srcWorkflowId))
       || pickH3Workflow('h3-fl2va-keyframes', preferInt8);
     const base = target ? workflowParams(target, models) : { ...defaultParams };
     window.dispatchEvent(new Event('studio:params-replaced'));
@@ -444,9 +444,10 @@ export default function App({ session, onLogout }) {
       setNotice('Qwen Image 2.1 编辑已绑定模型，请先切换工作流。');
       return;
     }
-    if ((params.workflow || params.workflow_id) === H3_T4_WORKFLOW) {
+    const h3Preset = h3FixedPresets.get(params.workflow || params.workflow_id);
+    if (h3Preset) {
       navigate('draw');
-      setNotice('T4 两步工作流已绑定模型。可在视频参数中选择动漫或真人超分。');
+      setNotice(`${h3Preset.label}工作流已绑定模型。可在视频参数中选择动漫或真人超分。`);
       return;
     }
     if ((params.workflow || params.workflow_id) === 'moss-sft-4step' && !['upscale', 'upscale_models'].includes(m.kind)) {
@@ -593,7 +594,7 @@ export default function App({ session, onLogout }) {
         <div className="demo-banner" role="region" aria-label="在线演示说明">
           <div className="demo-banner-text">
             <span className="demo-badge">DEMO 预览</span>
-            <span>当前为浏览器本地模拟状态（零算力消耗），支持模拟出图、MOSS 坐标排版与 39 个公开工作流预览</span>
+            <span>浏览器本地演示，不消耗算力。支持模拟出图、MOSS 坐标排版与{workflows.length ? ` ${workflows.length} 个` : ''}工作流预览</span>
           </div>
           <div className="demo-banner-actions">
             <button type="button" className="demo-banner-btn" onClick={handleResetDemo}>重置演示</button>
@@ -659,7 +660,7 @@ export default function App({ session, onLogout }) {
         {admin && <>
         <div hidden={page !== 'machine'}>
           <ErrorBoundary name="machine" title="机器与额度页面渲染异常">
-            <Machine {...common} openSettings={() => setSettingsOpen(true)} />
+            <Machine {...common} workflowId={params.workflow || params.workflow_id} openSettings={() => setSettingsOpen(true)} />
           </ErrorBoundary>
         </div>
         <div hidden={page !== 'llm'}>

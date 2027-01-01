@@ -87,7 +87,7 @@ def _stop():
             _kill_pid(pid)
 
 
-def _start_one(port, cpu=False):
+def _start_one(port, cpu=False, h3_l4=False):
     port = int(port)
     COMFY.parent.mkdir(parents=True, exist_ok=True)
     log_name = 'comfy.log' if port == 8188 else f'comfy-{port}.log'
@@ -96,6 +96,10 @@ def _start_one(port, cpu=False):
     argv = [sys.executable, str(COMFY / 'main.py'), '--listen', '127.0.0.1', '--port', str(port), '--disable-auto-launch']
     if cpu:
         argv.append('--cpu')
+    elif h3_l4:
+        # The DWD head materializes up to 362 RGB frames in host memory. Leave
+        # room for both the float and half copies alongside the cached weights.
+        argv.extend(['--cache-ram', '14'])
     proc = subprocess.Popen(argv, cwd=COMFY, stdout=log, stderr=log, start_new_session=True)
     log.close()
     deadline = time.monotonic() + 150
@@ -122,14 +126,15 @@ def _resolve_ports(cpu=False, workers=None):
     return list(WORKER_PORTS[:count])
 
 
-def _start(cpu=False, workers=None):
+def _start(cpu=False, workers=None, h3_l4=False):
     ports = _resolve_ports(cpu=cpu, workers=workers)
     pids = {}
     for port in ports:
-        pids[port] = _start_one(port, cpu=cpu)
+        pids[port] = _start_one(port, cpu=cpu, h3_l4=h3_l4)
     STATE.write_text(json.dumps({
         'pid': pids[8188],
         'cpu': cpu,
+        'h3_l4': h3_l4,
         'workers': {str(p): pid for p, pid in pids.items()},
     }))
     STATE.chmod(0o600)
@@ -137,6 +142,7 @@ def _start(cpu=False, workers=None):
 
 def ensure_extra_workers(count=2, cpu=False):
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    h3_l4 = state.get('h3_l4') is True
     workers_map = dict(state.get('workers') or {})
     if state.get('pid') and '8188' not in workers_map:
         workers_map['8188'] = state['pid']
@@ -144,11 +150,12 @@ def ensure_extra_workers(count=2, cpu=False):
     for port in ports:
         if port == 8188 or _port_healthy(port, timeout=2):
             continue
-        workers_map[str(port)] = _start_one(port, cpu=cpu)
+        workers_map[str(port)] = _start_one(port, cpu=cpu, h3_l4=h3_l4)
     if workers_map:
         STATE.write_text(json.dumps({
             'pid': workers_map.get('8188', state.get('pid')),
             'cpu': bool(state.get('cpu', cpu)),
+            'h3_l4': h3_l4,
             'workers': workers_map,
         }))
         STATE.chmod(0o600)
@@ -229,7 +236,7 @@ def bootstrap(config=None):
     for folder in ('checkpoints', 'loras', 'vae', 'embeddings', 'controlnet', 'upscale_models', 'diffusion_models', 'text_encoders', 'clip', 'clip_vision', 'latent_upscale_models', 'vfi_models'):
         (COMFY / 'models' / folder).mkdir(parents=True, exist_ok=True)
     _stop()
-    _start(bool(config.get('cpu')), workers=config.get('comfy_workers'))
+    _start(bool(config.get('cpu')), workers=config.get('comfy_workers'), h3_l4=config.get('h3_l4') is True)
 
 
 def restart_comfy(workers=None, bundled=None):
@@ -238,4 +245,4 @@ def restart_comfy(workers=None, bundled=None):
     _stop()
     if workers is None:
         workers = len(config.get('workers') or {}) or 1
-    _start(bool(config.get('cpu')), workers=workers)
+    _start(bool(config.get('cpu')), workers=workers, h3_l4=config.get('h3_l4') is True)

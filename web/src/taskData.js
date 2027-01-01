@@ -1,5 +1,5 @@
 import { defaultParams, QWEN_EDIT_WORKFLOW } from './defaultParams.js';
-import { h3Mode, H3_VIDEO_NODES, H3_T4_WORKFLOW, h3ExportModels, h3ExportSize, h3ShortClip } from './h3Video.js';
+import { h3Mode, H3_VIDEO_NODES, H3_T4_WORKFLOW, h3FixedPresets, h3ExportModels, h3ExportSize, h3FixedClip, videoDurations } from './h3Video.js';
 import { shortSeedVR2ModelName } from './seedvr2Config.js';
 
 export const validTasks = tasks =>
@@ -78,6 +78,7 @@ export function upsertTaskList(existing = [], incoming, maxItems = 40) {
 
 export function workflowParams(w, models) {
   const graph = w.workflow || {};
+  const preset = h3FixedPresets.get(w.id);
   const out = {
     ...defaultParams,
     loras: [],
@@ -109,7 +110,7 @@ export function workflowParams(w, models) {
     if (node.class_type === 'ModelSamplingAuraFlow' && out.shift === undefined && typeof i.shift === 'number') {
       out.shift = i.shift;
     }
-    if (w.id !== 'moss-sft-4step' && w.id !== H3_T4_WORKFLOW && ['LoraLoader', 'LoraLoaderModelOnly'].includes(node.class_type)) {
+    if (w.id !== 'moss-sft-4step' && !preset && ['LoraLoader', 'LoraLoaderModelOnly'].includes(node.class_type)) {
       out.loras.push({
         node_id: nodeId,
         id: resolve(i.lora_name),
@@ -163,17 +164,16 @@ export function workflowParams(w, models) {
     out.length = 5 + 17 * Math.max(0, Math.ceil(((i.length ?? 124) - 5) / 17 - 1e-9));
     out.fps = 24;
     out.actual_duration_seconds = out.length / 24;
-    const presets = [5, 8, 10, 12, 15];
     out.duration_seconds =
-      presets.find(s => 5 + 17 * Math.max(0, Math.ceil((s * 24 - 5) / 17)) === out.length) ??
+      videoDurations.find(s => 5 + 17 * Math.max(0, Math.ceil((s * 24 - 5) / 17)) === out.length) ??
       out.actual_duration_seconds;
     const sampler = Object.values(graph).find(
       n => ['KSampler', 'KSamplerAdvanced', 'BasicScheduler'].includes(n.class_type) && n.inputs?.steps != null,
     );
     out.steps = sampler?.inputs.steps ?? 8;
-    if (w.id === H3_T4_WORKFLOW) {
+    if (preset) {
       delete out.duration_seconds;
-      Object.assign(out, h3ShortClip(out, 30), { steps: 2, cfg: 1, sampler: 'euler', scheduler: 'manual', denoise: 1 });
+      Object.assign(out, h3FixedClip(out, preset.frames[0]), { steps: preset.steps, cfg: 1, sampler: 'euler', scheduler: 'manual', denoise: 1 });
     }
   }
   out.n = out.batch_size ?? 1;
@@ -384,7 +384,7 @@ export function h3VariantMeta(w) {
 
   const hasLatentUpscaler = nodes.some(n => String(n?.class_type || '').toLowerCase().includes('latentupscale'));
   let tier = 'fast8';
-  if (id === H3_T4_WORKFLOW) tier = 't4';
+  if (h3FixedPresets.has(id)) tier = h3FixedPresets.get(id).tier;
   else if (id.includes('refine8') || name.includes('潜空间精修') || hasLatentUpscaler) tier = 'refine8';
   else if (id.includes('hq20') || name.includes('20步')) tier = 'hq20';
 
@@ -424,6 +424,7 @@ export function getH3Availability(workflows = [], route = 'keyframes', precision
   return {
     routes,
     precisions,
+    allTiersForRoute,
     tiers: tiers.size ? tiers : allTiersForRoute,
   };
 }
@@ -438,7 +439,7 @@ export function classifyWorkflow(w) {
     else if (h3.route === 'text') badges.push('文生视频');
     else badges.push('参考图 Ref2V');
     badges.push(h3.precision === 'bf16' ? 'BF16' : 'INT8');
-    badges.push(h3.tier === 't4' ? 'T4 两步' : h3.tier === 'hq20' ? '20步高质' : h3.tier === 'refine8' ? '8步+1.2×精修' : '8步Turbo');
+    badges.push(h3FixedPresets.get(id)?.label || (h3.tier === 'hq20' ? '20步高质' : h3.tier === 'refine8' ? '8步+1.2×精修' : '8步Turbo'));
     return {
       category: 'video',
       categoryLabel: '视频 H3',
@@ -496,6 +497,7 @@ export function classifyWorkflow(w) {
 export function workflowQuickSpec(w) {
   if (!w?.workflow) return '';
   if (w.id === H3_T4_WORKFLOW) return '30 / 60 帧 · 24 fps · 1080p / 4K';
+  if (h3FixedPresets.get(w.id)?.gpu === 'L4') return '5–15 秒 · 24 fps · 原尺寸 / 1080p / 4K';
   if (w.id === QWEN_EDIT_WORKFLOW) return '8步 · 1–10 张输入 · 按原图比例编辑';
   if (w.id === 'moss-sft-4step') return '4步 · FP16 · CFG 1 · Euler · 仅正向词';
   const meta = classifyWorkflow(w);
@@ -515,7 +517,7 @@ export function workflowQuickSpec(w) {
 }
 
 export function workflowSupportsLora(w) {
-  if (w?.id === QWEN_EDIT_WORKFLOW || w?.id === 'moss-sft-4step' || w?.id === H3_T4_WORKFLOW) return false;
+  if (w?.id === QWEN_EDIT_WORKFLOW || w?.id === 'moss-sft-4step' || h3FixedPresets.has(w?.id)) return false;
   if (!w?.workflow) return true;
   return Object.values(w.workflow).some(n =>
     ['LoraLoader', 'LoraLoaderModelOnly', 'ModelSamplingAuraFlow', 'ModelSamplingSD3', 'UNETLoader', 'CheckpointLoaderSimple'].includes(
@@ -534,7 +536,7 @@ const isCatalogModelReady = m => {
 
 export function inspectWorkflowModels(w, models = []) {
   const refs = new Map();
-  if (w?.id === H3_T4_WORKFLOW) {
+  if (h3FixedPresets.get(w?.id)?.resolution) {
     for (const [name] of h3ExportModels({ h3_output_resolution: 1080 })) refs.set(name, 'aux');
   }
   for (const n of Object.values(w?.workflow || {})) {
@@ -544,6 +546,7 @@ export function inspectWorkflowModels(w, models = []) {
       ['ckpt_name', 'base'],
       ['unet_name', 'base'],
       ['lora_name', 'lora'],
+      ['adapter_name', 'lora'],
       ['clip_name', 'aux'],
       ['clip_name1', 'aux'],
       ['clip_name2', 'aux'],
@@ -809,6 +812,7 @@ export function collectMissingWorkflowModels(selectedWorkflow, params = {}, mode
         ['clip_name3', 'CLIP3'],
         ['vae_name', 'VAE'],
         ['lora_name', 'LoRA'],
+        ['adapter_name', '适配器'],
         ['model_name', cls.includes('Latent') ? 'Latent放大' : '超分'],
       ];
       if (cls.startsWith('SeedVR2')) {
